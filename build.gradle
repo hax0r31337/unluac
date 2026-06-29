@@ -1,0 +1,61 @@
+plugins {
+    id 'application'
+}
+
+// unluac targets Java 8 (see src/unluac/Manifest.mf: "Created-By: 1.8.0").
+java {
+    sourceCompatibility = JavaVersion.VERSION_1_8
+    targetCompatibility = JavaVersion.VERSION_1_8
+}
+
+// The project keeps its sources in the historical layout (src/unluac/...)
+// rather than the Gradle default of src/main/java. Point the main source set
+// at it and disable the separate test source set, since the classes under
+// src/unluac/test are stand-alone runners (with their own main methods), not
+// JUnit tests.
+sourceSets {
+    main {
+        java {
+            srcDirs = ['src']
+        }
+    }
+    test {
+        java {
+            srcDirs = []
+        }
+        resources {
+            srcDirs = []
+        }
+    }
+}
+
+application {
+    mainClass = 'unluac.Main'
+}
+
+// Mirror the version string baked into unluac.Main.
+version = '1.2.2.155'
+
+jar {
+    archiveBaseName = 'unluac'
+    archiveVersion = ''
+    manifest {
+        attributes(
+            'Main-Class': 'unluac.Main',
+            'Implementation-Version': project.version
+        )
+    }
+}
+
+// Optional, application-specific deploy step carried over from the old
+// build.sh: drop the jar into the bulk-decompiler tool directory, but only
+// when that directory actually exists (it lives outside this repo).
+tasks.register('deploy', Copy) {
+    description = 'Deploys the built jar to the local whereigo tools directory, if present.'
+    group = 'distribution'
+    dependsOn tasks.named('jar')
+    def target = file("$projectDir/../../whereigo_bulk_decompilercrypter/tools")
+    onlyIf { target.isDirectory() }
+    from tasks.named('jar')
+    into target
+}
