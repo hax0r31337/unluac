@@ -186,7 +186,9 @@ public class VariableFinder {
         }
       }
     }
-    List<Declaration> declList = new ArrayList<Declaration>(registers); 
+    boolean deadVariables = d.getConfiguration().deadVariables;
+    boolean[] unpromotable = deadVariables ? findUnpromotable(code, registers) : null;
+    List<Declaration> declList = new ArrayList<Declaration>(registers);
     for(int register = 0; register < registers; register++) {
       String id = "L";
       boolean local = false;
@@ -197,7 +199,7 @@ public class VariableFinder {
         local = true;
         id = "A";
       }
-      if(!local && !temporary) {
+      if(!local) {
         for(int line = 1; line <= code.length(); line++) {
           RegisterState state = states.get(register, line);
           if(state.local) local = true;
@@ -210,6 +212,15 @@ public class VariableFinder {
         if(read >= 2 || read == 0) {
           local = true;
         }
+      }
+      if(!local && deadVariables && written > 0 && read >= 1 && !unpromotable[register]) {
+        // A register that is written and then read exactly once would normally
+        // be inlined into the single expression that consumes it. When
+        // dead-variable output is requested, promote it to a named local
+        // instead -- as long as it isn't bound by multi-value contiguity
+        // (call/concat/setlist/vararg operands) -- so the computation becomes
+        // its own readable assignment statement.
+        local = true;
       }
       if(local) {
         Declaration decl = new Declaration(id + register + "_" + lc, 0, code.length() + d.getVersion().getOuterBlockScopeAdjustment());
@@ -226,8 +237,91 @@ public class VariableFinder {
     return declList.toArray(new Declaration[declList.size()]);
   }
   
+  /**
+   * Identifies registers that must remain inlined temporaries even in
+   * dead-variable mode, because turning them into named locals would break
+   * the multi-value contiguity that the bytecode relies on. These are the
+   * operand/scratch slots of operations whose register layout is positional:
+   * concatenation runs, table-constructor fills, call argument lists, and any
+   * open-ended (multi-value) call/return/vararg. Single scalar results of a
+   * fixed-arity call are intentionally left promotable.
+   */
+  private static boolean[] findUnpromotable(Code code, int registers) {
+    boolean[] unpromotable = new boolean[registers];
+    for(int line = 1; line <= code.length(); line++) {
+      int A = code.A(line);
+      switch(code.op(line)) {
+        case CONCAT:
+          // a .. b .. c reads a contiguous run of registers B..C
+          for(int r = code.B(line); r <= code.C(line) && r < registers; r++) {
+            unpromotable[r] = true;
+          }
+          break;
+        case SETLIST:
+        case SETLIST50:
+        case SETLISTO:
+          // Source values sit in the registers above the table register.
+          for(int r = A + 1; r < registers; r++) {
+            unpromotable[r] = true;
+          }
+          break;
+        case SELF:
+          // The method and the implicit self argument are call scratch.
+          if(A < registers) unpromotable[A] = true;
+          if(A + 1 < registers) unpromotable[A + 1] = true;
+          break;
+        case CALL:
+        case TAILCALL: {
+          int B = code.B(line);
+          int C = code.C(line);
+          // Argument registers (and an open argument list) are positional.
+          if(B == 0) {
+            for(int r = A; r < registers; r++) unpromotable[r] = true;
+          } else {
+            for(int r = A + 1; r <= A + B - 1 && r < registers; r++) {
+              unpromotable[r] = true;
+            }
+          }
+          // The function base doubles as the result slot. Only a single,
+          // fixed result (C == 2) leaves a clean scalar worth naming; an
+          // open or multiple result run must stay a temporary.
+          if(code.op(line) == Op.TAILCALL || C != 2) {
+            int last = (C == 0) ? registers - 1 : A + Math.max(C - 2, 0);
+            for(int r = A; r <= last && r < registers; r++) {
+              unpromotable[r] = true;
+            }
+          }
+          break;
+        }
+        case RETURN: {
+          int B = code.B(line);
+          // Returned values are read positionally; keep them inlined.
+          if(B == 0) {
+            for(int r = A; r < registers; r++) unpromotable[r] = true;
+          } else {
+            for(int r = A; r <= A + B - 2 && r < registers; r++) {
+              unpromotable[r] = true;
+            }
+          }
+          break;
+        }
+        case VARARG: {
+          int B = code.B(line);
+          int last = (B == 0) ? registers - 1 : A + B - 2;
+          for(int r = A; r <= last && r < registers; r++) {
+            unpromotable[r] = true;
+          }
+          break;
+        }
+        default:
+          break;
+      }
+    }
+    return unpromotable;
+  }
+
   static int lc = 0;
-  
+
   private VariableFinder() {}
   
 }
