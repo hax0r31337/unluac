@@ -188,6 +188,43 @@ public class VariableFinder {
     }
     boolean deadVariables = d.getConfiguration().deadVariables;
     boolean[] unpromotable = deadVariables ? findUnpromotable(code, registers) : null;
+    // For each register, the line at which it holds a table-constructor element
+    // -- a positional temporary consumed by SETLIST -- and how many distinct
+    // table constructors it feeds. When such a register is afterwards reused as
+    // a named local, the local's declaration must begin after this point so the
+    // element inlines into the table literal instead of referencing the
+    // not-yet-live local (the stripped-function "local t = {...}; local x = ..."
+    // register-reuse case). Registers that feed more than one constructor are a
+    // shared scratch slot (e.g. the trailing element of every row of a nested
+    // matrix); their lifetimes are ambiguous, so they are left untouched.
+    int[] lastElementLine = new int[registers];
+    int[] elementUses = new int[registers];
+    for(int line = 1; line <= code.length(); line++) {
+      int A = code.A(line);
+      switch(code.op(line)) {
+        case SETLIST: {
+          int B = code.B(line);
+          if(B == 0) B = registers - A - 1;
+          for(int r = A + 1; r <= A + B && r < registers; r++) {
+            lastElementLine[r] = line;
+            elementUses[r]++;
+          }
+          break;
+        }
+        case SETLIST50:
+        case SETLISTO: {
+          int n = code.Bx(line) % 32;
+          for(int r = A + 1; r <= A + n + 1 && r < registers; r++) {
+            lastElementLine[r] = line;
+            elementUses[r]++;
+          }
+          break;
+        }
+        default:
+          break;
+      }
+    }
+    boolean oldLoadNil = d.getVersion().usesOldLoadNilEncoding();
     List<Declaration> declList = new ArrayList<Declaration>(registers);
     for(int register = 0; register < registers; register++) {
       String id = "L";
@@ -225,6 +262,13 @@ public class VariableFinder {
       if(local) {
         Declaration decl = new Declaration(id + register + "_" + lc, 0, code.length() + d.getVersion().getOuterBlockScopeAdjustment());
         decl.register = register;
+        // If this register served as a single table-constructor's element before
+        // becoming a named local, start the local's lifetime at its first write
+        // past that point so the element phase inlines.
+        if(register >= args && elementUses[register] == 1) {
+          int w = firstWriteAfter(code, oldLoadNil, registers, register, lastElementLine[register]);
+          if(w > 0) decl.declareLine = w;
+        }
         lc++;
         declList.add(decl);
       }
@@ -246,6 +290,53 @@ public class VariableFinder {
    * open-ended (multi-value) call/return/vararg. Single scalar results of a
    * fixed-arity call are intentionally left promotable.
    */
+  /**
+   * The first line strictly after {@code from} at which {@code register} is the
+   * target of an assignment, or -1 if none. Loop opcodes are excluded: a write
+   * by FORLOOP/FORPREP/TFORCALL is a loop variable, handled separately, not the
+   * start of an ordinary local's lifetime.
+   */
+  private static int firstWriteAfter(Code code, boolean oldLoadNil, int registers, int register, int from) {
+    for(int line = from + 1; line <= code.length(); line++) {
+      if(writesRegister(code, oldLoadNil, registers, register, line)) {
+        return line;
+      }
+    }
+    return -1;
+  }
+
+  private static boolean writesRegister(Code code, boolean oldLoadNil, int registers, int register, int line) {
+    int A = code.A(line);
+    switch(code.op(line)) {
+      case MOVE: case LOADK: case LOADKX: case LOADBOOL: case GETUPVAL:
+      case GETGLOBAL: case GETTABLE: case GETTABUP: case NEWTABLE: case NEWTABLE50:
+      case ADD: case SUB: case MUL: case DIV: case MOD: case POW: case IDIV:
+      case BAND: case BOR: case BXOR: case SHL: case SHR: case BNOT:
+      case UNM: case NOT: case LEN: case CONCAT: case CLOSURE:
+      case TESTSET: case TEST50:
+        return A == register;
+      case SELF:
+        return A == register || A + 1 == register;
+      case LOADNIL: {
+        int max = oldLoadNil ? code.B(line) : A + code.B(line);
+        return register >= A && register <= max;
+      }
+      case CALL: {
+        int C = code.C(line);
+        if(C == 1) return false;
+        int last = (C == 0) ? registers - 1 : A + C - 2;
+        return register >= A && register <= last;
+      }
+      case VARARG: {
+        int B = code.B(line);
+        int last = (B == 0) ? registers - 1 : A + B - 2;
+        return register >= A && register <= last;
+      }
+      default:
+        return false;
+    }
+  }
+
   private static boolean[] findUnpromotable(Code code, int registers) {
     boolean[] unpromotable = new boolean[registers];
     for(int line = 1; line <= code.length(); line++) {

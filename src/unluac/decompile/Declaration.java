@@ -8,6 +8,16 @@ public class Declaration {
   public final int begin;
   public final int end;
   public int register;
+
+  /**
+   * The line at which this declaration's local lifetime actually begins. Equal
+   * to {@link #begin} for an ordinary local, but greater when the register is
+   * reused: it holds a positional temporary (a table constructor element, a call
+   * operand) over {@code [begin, declareLine)} before becoming this named local.
+   * {@link Registers} masks that prefix so the temporary uses inline. Set by
+   * {@link VariableFinder}; defaults to {@code begin}.
+   */
+  public int declareLine;
   
   /**
    * Whether this is an invisible for-loop book-keeping variable.
@@ -23,12 +33,14 @@ public class Declaration {
     this.name = local.toString();
     this.begin = local.start;
     this.end = local.end;
+    this.declareLine = local.start;
   }
-  
+
   public Declaration(String name, int begin, int end) {
     this.name = name;
     this.begin = begin;
     this.end = end;
+    this.declareLine = begin;
   }
   
 }
