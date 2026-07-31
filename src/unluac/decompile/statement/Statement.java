@@ -60,6 +60,47 @@ abstract public class Statement {
     return -1;
   }
 
+  /**
+   * How many times a statement list reads the value {@code decl} holds on
+   * entry, or -1 if any statement scanned is opaque. Counting stops after a
+   * statement that assigns {@code decl} as a whole-variable target: every
+   * later statement in the list is dominated by that overwrite and reads the
+   * new value, not the incoming one. (This holds inside loop bodies too --
+   * each iteration executes the same prefix before the overwrite.) Used by
+   * container blocks to expose their body to the Optimizer.
+   */
+  public static int sequenceIncomingReadCount(List<Statement> stmts, Declaration decl) {
+    int count = 0;
+    for(Statement stmt : stmts) {
+      int c = stmt.localReadCount(decl);
+      if(c < 0) return -1;
+      count += c;
+      if(stmt.assignsTarget(decl)) break;
+    }
+    return count;
+  }
+
+  /**
+   * Whether executing this statement can transfer control out of the enclosing
+   * loop (a {@code break}, possibly nested in a non-loop block). The
+   * Optimizer's deadness scan walks a statement list linearly; past a
+   * statement that may break, a later overwrite proves nothing, because the
+   * break path leaves the list carrying the old value. (A {@code return} needs
+   * no such flag: it exits the function, where every local is dead, and any
+   * value it reads is visible through {@link #localReadCount}.)
+   */
+  public boolean mayBreak() {
+    return false;
+  }
+
+  /** Whether any statement in the list {@link #mayBreak}. */
+  public static boolean sequenceMayBreak(List<Statement> stmts) {
+    for(Statement stmt : stmts) {
+      if(stmt.mayBreak()) return true;
+    }
+    return false;
+  }
+
   public Declaration getHeadLocal() {
     return null;
   }

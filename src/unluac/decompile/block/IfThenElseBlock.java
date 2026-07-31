@@ -3,10 +3,12 @@ package unluac.decompile.block;
 import java.util.ArrayList;
 import java.util.List;
 
+import unluac.decompile.Declaration;
 import unluac.decompile.Decompiler;
 import unluac.decompile.Output;
 import unluac.decompile.Registers;
 import unluac.decompile.branch.Branch;
+import unluac.decompile.expression.Expression;
 import unluac.decompile.statement.Statement;
 import unluac.parse.LFunction;
 
@@ -17,6 +19,7 @@ public class IfThenElseBlock extends Block {
   private final Registers r;
   private final List<Statement> statements;
   private final boolean emptyElse;
+  private Expression condition;
   public ElseEndBlock partner;
   
   public IfThenElseBlock(LFunction function, Branch branch, int loopback, boolean emptyElse, Registers r) {
@@ -71,11 +74,49 @@ public class IfThenElseBlock extends Block {
   public int getLoopback() {
     return loopback;
   }
-  
+
+  @Override
+  public void resolve() {
+    condition = branch.asExpression(r);
+  }
+
+  // ==== Optimizer fold hooks ====
+  // Same head-position rules as IfThenEndBlock: a fold deletes the definition
+  // above, so the then-body must provably never read the local. The else
+  // branch is the partner ElseEndBlock -- a *sibling* statement in the same
+  // list; its reads are accounted for separately when the Optimizer's
+  // deadness scan reaches it.
+
+  @Override
+  public int localReadCount(Declaration decl) {
+    if(Statement.sequenceIncomingReadCount(statements, decl) != 0) return -1;
+    return condition.localReadCount(decl);
+  }
+
+  @Override
+  public Declaration getHeadLocal() {
+    return condition.getHeadLocal();
+  }
+
+  @Override
+  public boolean pureLeftContext(Declaration decl) {
+    return condition.pureLeftContext(decl);
+  }
+
+  @Override
+  public void replaceLocalUse(Declaration decl, Expression replacement) {
+    condition = condition.replaceLocal(decl, replacement);
+  }
+
+  @Override
+  public boolean mayBreak() {
+    return Statement.sequenceMayBreak(statements);
+  }
+
   @Override
   public void print(Decompiler d, Output out) {
     out.print("if ");
-    branch.asExpression(r).print(d, out);
+    condition.print(d, out);
     out.print(" then");
     out.println();
     out.indent();

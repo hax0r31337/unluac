@@ -180,8 +180,27 @@ public class Decompiler {
     handleBranches(true);
     outer = handleBranches(false);
     processSequence(1, length);
+    resolveBlocks(outer);
     if(!getConfiguration().verbatim) {
       Optimizer.optimize(outer);
+    }
+  }
+
+  /**
+   * Materializes block conditions and loop bounds as expression trees (see
+   * {@link Block#resolve}) over the finished statement tree. Registers are
+   * frozen once {@link #processSequence} returns, so resolving here yields
+   * exactly what printing used to compute lazily -- but as state the
+   * Optimizer can inspect and rewrite.
+   */
+  private static void resolveBlocks(Block block) {
+    block.resolve();
+    List<Statement> stmts = block.getStatements();
+    if(stmts == null) return;
+    for(Statement stmt : stmts) {
+      if(stmt instanceof Block) {
+        resolveBlocks((Block) stmt);
+      }
     }
   }
   

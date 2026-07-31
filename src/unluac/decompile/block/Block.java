@@ -24,6 +24,18 @@ abstract public class Block extends Statement implements Comparable<Block> {
   abstract public void addStatement(Statement statement);
 
   /**
+   * Materializes any expressions this block prints that are still held in
+   * pre-expression form (branch conditions, loop bounds read out of
+   * {@link Registers}). Called once per block after decompilation completes
+   * and before the {@link unluac.decompile.Optimizer} runs, so that
+   * conditions exist as rewritable {@link unluac.decompile.expression.Expression}
+   * trees at optimize time and printing sees any folds made into them.
+   */
+  public void resolve() {
+    // no-op by default
+  }
+
+  /**
    * The mutable list of statements this block contains, or {@code null} if it
    * is not a simple statement container. Exposed so the post-decompilation
    * {@link unluac.decompile.Optimizer} can rewrite block bodies in place.

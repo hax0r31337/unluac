@@ -41,10 +41,24 @@ public class DoEndBlock extends Block {
   public boolean isUnprotected() {
     return false;
   }
-  
+
   @Override
   public int getLoopback() {
     throw new IllegalStateException();
+  }
+
+  // A do-end block evaluates its body exactly once with no condition, so its
+  // read count is simply the body's -- this lets the Optimizer's deadness
+  // scan see through it.
+
+  @Override
+  public int localReadCount(unluac.decompile.Declaration decl) {
+    return Statement.sequenceIncomingReadCount(statements, decl);
+  }
+
+  @Override
+  public boolean mayBreak() {
+    return Statement.sequenceMayBreak(statements);
   }
   
   @Override

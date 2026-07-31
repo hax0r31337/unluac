@@ -55,10 +55,24 @@ public class ElseEndBlock extends Block {
   public boolean isUnprotected() {
     return false;
   }
-  
+
   @Override
   public int getLoopback() {
     throw new IllegalStateException();
+  }
+
+  // No condition of its own (the partner IfThenElseBlock owns it); exposing
+  // the body's reads lets the Optimizer's deadness scan see through an else
+  // branch instead of treating it as opaque.
+
+  @Override
+  public int localReadCount(unluac.decompile.Declaration decl) {
+    return Statement.sequenceIncomingReadCount(statements, decl);
+  }
+
+  @Override
+  public boolean mayBreak() {
+    return Statement.sequenceMayBreak(statements);
   }
   
   @Override

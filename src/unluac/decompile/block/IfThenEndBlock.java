@@ -24,7 +24,8 @@ public class IfThenEndBlock extends Block {
   private final Stack<Branch> stack;
   private final Registers r;
   private final List<Statement> statements;
-  
+  private Expression condition;
+
   public IfThenEndBlock(LFunction function, Branch branch, Registers r) {
     this(function, branch, null, r);
   }
@@ -66,11 +67,52 @@ public class IfThenEndBlock extends Block {
   public int getLoopback() {
     throw new IllegalStateException();
   }
-  
+
+  @Override
+  public void resolve() {
+    condition = branch.asExpression(r);
+  }
+
+  // ==== Optimizer fold hooks ====
+  // The condition is in head position: it is the first thing evaluated when
+  // control reaches this block, so a definition immediately above can fold
+  // into it. Folding deletes that definition, and the body only runs *after*
+  // the condition -- so any body read of the incoming value would then
+  // observe a stale one; the block must be opaque unless the body provably
+  // never reads what the local held on entry.
+
+  @Override
+  public int localReadCount(Declaration decl) {
+    if(Statement.sequenceIncomingReadCount(statements, decl) != 0) return -1;
+    return condition.localReadCount(decl);
+  }
+
+  @Override
+  public Declaration getHeadLocal() {
+    return condition.getHeadLocal();
+  }
+
+  @Override
+  public boolean pureLeftContext(Declaration decl) {
+    // The single read is in the condition (body reads force opacity above),
+    // and nothing is evaluated before the condition.
+    return condition.pureLeftContext(decl);
+  }
+
+  @Override
+  public void replaceLocalUse(Declaration decl, Expression replacement) {
+    condition = condition.replaceLocal(decl, replacement);
+  }
+
+  @Override
+  public boolean mayBreak() {
+    return Statement.sequenceMayBreak(statements);
+  }
+
   @Override
   public void print(Decompiler d, Output out) {
     out.print("if ");
-    branch.asExpression(r).print(d, out);
+    condition.print(d, out);
     out.print(" then");
     out.println();
     out.indent();

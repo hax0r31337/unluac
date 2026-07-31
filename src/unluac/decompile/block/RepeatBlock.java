@@ -7,6 +7,7 @@ import unluac.decompile.Decompiler;
 import unluac.decompile.Output;
 import unluac.decompile.Registers;
 import unluac.decompile.branch.Branch;
+import unluac.decompile.expression.Expression;
 import unluac.decompile.statement.Statement;
 import unluac.parse.LFunction;
 
@@ -15,6 +16,7 @@ public class RepeatBlock extends Block {
   private final Branch branch;
   private final Registers r;
   private final List<Statement> statements;
+  private Expression condition;
   
   public RepeatBlock(LFunction function, Branch branch, Registers r) {
     super(function, branch.end, branch.begin);
@@ -53,7 +55,17 @@ public class RepeatBlock extends Block {
   public int getLoopback() {
     throw new IllegalStateException();
   }
-  
+
+  @Override
+  public void resolve() {
+    condition = branch.asExpression(r);
+  }
+
+  // Deliberately NO Optimizer fold hooks (this block stays opaque): the until
+  // condition is re-evaluated at the end of every iteration, so folding a
+  // definition from before the loop into it would change semantics -- see
+  // WhileBlock.
+
   @Override
   public void print(Decompiler d, Output out) {
     out.print("repeat");
@@ -62,7 +74,7 @@ public class RepeatBlock extends Block {
     Statement.printSequence(d, out, statements);
     out.dedent();
     out.print("until ");
-    branch.asExpression(r).print(d, out);
+    condition.print(d, out);
   }
   
 }

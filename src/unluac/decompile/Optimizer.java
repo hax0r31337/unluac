@@ -177,12 +177,18 @@ public class Optimizer {
    */
   private static boolean killed(List<Statement> stmts, int useIndex, Declaration d, Statement use, boolean functionBody) {
     if(use.assignsTarget(d)) return true;
+    // This scan is linear, but a `break` (possibly nested inside the consumer
+    // or a later if-block) jumps out of the enclosing loop carrying d's old
+    // value -- past a possible break, neither a clean overwrite nor
+    // end-of-list proves d dead on every path.
+    if(use.mayBreak()) return false;
     for(int k = useIndex + 1; k < stmts.size(); k++) {
       Statement s = stmts.get(k);
       if(isCleanOverwrite(s, d)) return true;
       // Any read of d (rc > 0), or an opaque statement such as a block (rc < 0),
       // reaching here means d's old value might still be observed -> not dead.
       if(s.localReadCount(d) != 0) return false;
+      if(s.mayBreak()) return false;
     }
     return functionBody;
   }

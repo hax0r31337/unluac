@@ -41,6 +41,17 @@ public class Break extends Block {
   }
 
   @Override
+  public int localReadCount(unluac.decompile.Declaration decl) {
+    // Reads nothing; the control transfer itself is reported via mayBreak().
+    return 0;
+  }
+
+  @Override
+  public boolean mayBreak() {
+    return true;
+  }
+
+  @Override
   public void print(Decompiler d, Output out) {
     out.print("do break end");
   }
