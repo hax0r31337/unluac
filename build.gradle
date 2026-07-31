@@ -59,6 +59,17 @@ tasks.register('roundtrip', JavaExec) {
     outputs.upToDateWhen { false }
 }
 
+// Unit tests for the bytecode analysis package (PLAN.md Phase 3), run on
+// synthetic bytecode -- no external tools needed.
+tasks.register('analysisTest', JavaExec) {
+    description = 'Runs the bytecode analysis unit tests (synthetic bytecode).'
+    group = 'verification'
+    classpath = sourceSets.main.runtimeClasspath
+    mainClass = 'unluac.test.AnalysisTest'
+    workingDir = projectDir
+    outputs.upToDateWhen { false }
+}
+
 // Optional smoke test over an external, uncommitted corpus of .luac files
 // (e.g. the private NeoX corpus): ./gradlew roundtripExternal -Pcorpus=<dir>
 tasks.register('roundtripExternal', JavaExec) {
