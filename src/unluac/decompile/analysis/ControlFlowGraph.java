@@ -208,6 +208,20 @@ public class ControlFlowGraph {
 
   private void computeDominators() {
     int count = blocks.size();
+    boolean[] reachable = new boolean[count];
+    java.util.ArrayDeque<BasicBlock> queue = new java.util.ArrayDeque<BasicBlock>();
+    if(count > 0) {
+      reachable[0] = true;
+      queue.add(blocks.get(0));
+    }
+    while(!queue.isEmpty()) {
+      for(BasicBlock succ : queue.poll().successors) {
+        if(!reachable[succ.index]) {
+          reachable[succ.index] = true;
+          queue.add(succ);
+        }
+      }
+    }
     dominators = new java.util.BitSet[count];
     java.util.BitSet all = new java.util.BitSet(count);
     all.set(0, count);
@@ -216,16 +230,23 @@ public class ControlFlowGraph {
         dominators[0] = new java.util.BitSet(count);
         dominators[0].set(0);
       } else {
-        dominators[i] = (java.util.BitSet) all.clone();
+        // Unreachable blocks are dominated by nothing meaningful; leave their
+        // set empty so a dominates() query against them is safely false, and
+        // so they never poison a reachable successor's intersection below.
+        dominators[i] = reachable[i] ? (java.util.BitSet) all.clone() : new java.util.BitSet(count);
       }
     }
     boolean changed = true;
     while(changed) {
       changed = false;
       for(BasicBlock block : blocks) {
-        if(block.index == 0) continue;
+        if(block.index == 0 || !reachable[block.index]) continue;
         java.util.BitSet updated = null;
         for(BasicBlock pred : block.predecessors) {
+          // Only reachable predecessors constrain the dominator set; an
+          // unreachable predecessor (e.g. a dead block left by break/goto
+          // restructuring) carries no path from the entry.
+          if(!reachable[pred.index]) continue;
           if(updated == null) {
             updated = (java.util.BitSet) dominators[pred.index].clone();
           } else {
@@ -233,7 +254,7 @@ public class ControlFlowGraph {
           }
         }
         if(updated == null) {
-          updated = new java.util.BitSet(count); // unreachable block
+          updated = new java.util.BitSet(count);
         }
         updated.set(block.index);
         if(!updated.equals(dominators[block.index])) {
