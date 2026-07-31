@@ -8,7 +8,11 @@ import unluac.parse.LFunction;
 public class Break extends Block {
 
   public final int target;
-  
+  /** True for a break synthesized from a 5.2-style collapsed
+   * `if cond then break end` (no JMP instruction of its own); exempt from
+   * the stale-break cleanup, which only applies to JMP-derived breaks. */
+  public boolean synthetic = false;
+
   public Break(LFunction function, int line, int target) {
     super(function, line, line);
     this.target = target;

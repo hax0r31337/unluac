@@ -219,7 +219,11 @@ public class Decompiler {
   
   private void handleInitialDeclares(Output out) {
     List<Declaration> initdecls = new ArrayList<Declaration>(declList.length);
-    for(int i = params + (vararg & 1); i < declList.length; i++) {
+    // Skip parameters and, on 5.0/5.1 only, the implicit `arg` slot; 5.2+
+    // sets the vararg flag without reserving a register, and treating it as
+    // an arg slot here would swallow the first genuine declaration.
+    int argRegister = (getVersion().usesImplicitArgRegister() && (vararg & 1) != 0) ? 1 : 0;
+    for(int i = params + argRegister; i < declList.length; i++) {
       if(declList[i].begin == 0) {
         initdecls.add(declList[i]);
       }
@@ -727,6 +731,13 @@ public class Decompiler {
     OuterBlock outer = new OuterBlock(function, length);
     blocks.add(outer);
     boolean[] isBreak = new boolean[length + 1];
+    // A synthesized break (5.2-style collapsed `if cond then break end`) sits
+    // on a line whose real instruction is something else (the loop's closing
+    // jump or FORLOOP). It participates in isBreak so the JMP handler doesn't
+    // double-parse its line, but checks that ask "is this instruction a break
+    // JMP" (while-vs-repeat discrimination, ends-with-break detection) must
+    // ignore it.
+    boolean[] syntheticBreak = new boolean[length + 1];
     boolean[] loopRemoved = new boolean[length + 1];
     if(!first) {
       for(Block block : oldBlocks) {
@@ -736,6 +747,9 @@ public class Decompiler {
         if(block instanceof Break) {
           blocks.add(block);
           isBreak[block.begin] = true;
+          if(((Break) block).synthetic) {
+            syntheticBreak[block.begin] = true;
+          }
         }
       }
       List<Block> delete = new LinkedList<Block>();
@@ -880,7 +894,12 @@ public class Decompiler {
                 }
               }
               */
-              if(first || loopRemoved[line] || reverseTarget[line+1]) {
+              if(code.sBx(line) == 0) {
+                /* A jump to the very next instruction transfers no control; it
+                 * exists only for its upvalue-close side effect (5.2+ JMP with
+                 * A != 0 at the end of a loop body whose locals are captured).
+                 * It must not read as a break. */
+              } else if(first || loopRemoved[line] || reverseTarget[line+1]) {
                 if(!isBreak[line]) {
                   if(tline > line) {
                     isBreak[line] = true;
@@ -891,7 +910,20 @@ public class Decompiler {
                       isBreak[line] = true;
                       blocks.add(new Break(function, line, enclosing.end));
                     } else {
-                      blocks.add(new AlwaysLoop(function, tline, line + 1));
+                      /* The same loop may already be represented by an
+                       * AlwaysLoop carried over from the first pass; adding
+                       * it again would print a doubled `while true do`
+                       * whose break only exits the inner copy. */
+                      boolean duplicate = false;
+                      for(Block block : blocks) {
+                        if(block instanceof AlwaysLoop && block.begin == tline && block.end == line + 1) {
+                          duplicate = true;
+                          break;
+                        }
+                      }
+                      if(!duplicate) {
+                        blocks.add(new AlwaysLoop(function, tline, line + 1));
+                      }
                     }
                     
                   }
@@ -1027,16 +1059,22 @@ public class Decompiler {
           if(breakable && code.op(breakTarget) == Op.JMP && breakTarget != cond.end) {
             breakTarget += 1 + code.sBx(breakTarget);
           }
-          if(breakable && breakTarget == cond.end) {
+          if(breakable && breakTarget == cond.end && !cond.isSet) {
             Block immediateEnclosing = enclosingBlock(cond.begin);
             Block breakableEnclosing = enclosingBreakableBlock(cond.begin);
             int loopstart = immediateEnclosing.end;
             if(immediateEnclosing == breakableEnclosing) loopstart--;
+            boolean foundBreak = false;
             for(int iline = loopstart; iline >= Math.max(cond.begin, immediateEnclosing.begin); iline--) {
               if(code.op(iline) == Op.JMP && iline + 1 + code.sBx(iline) == breakTarget) {
                 cond.end = iline;
+                foundBreak = true;
                 break;
               }
+            }
+            if(!foundBreak) {
+              addCollapsedBreak(cond, breakTarget, isBreak, syntheticBreak, backup);
+              continue;
             }
           }
           /* A branch has a tail if the instruction just before the end target is JMP */
@@ -1073,7 +1111,7 @@ public class Decompiler {
             }
             blocks.add(new CompareBlock(function, begin, begin + 2, target, cond));
           } else if(cond.end < cond.begin) {
-            if(isBreak[cond.end - 1]) {
+            if(isBreak[cond.end - 1] && !syntheticBreak[cond.end - 1]) {
               skip[cond.end - 1] = true;
               blocks.add(new WhileBlock(function, cond.invert(), originalTail, r));
             } else {
@@ -1087,7 +1125,7 @@ public class Decompiler {
               int sbx = code.sBx(tail - 1);
               int loopback2 = tail + sbx;
               boolean isBreakableLoopEnd = function.header.version.isBreakableLoopEnd(op);
-              if(isBreakableLoopEnd && loopback2 <= cond.begin && !isBreak[tail - 1]) {
+              if(isBreakableLoopEnd && loopback2 <= cond.begin && !(isBreak[tail - 1] && !syntheticBreak[tail - 1])) {
                 /* (ends with break) */
                 blocks.add(new IfThenEndBlock(function, cond, backup, r));
               } else {
@@ -1110,8 +1148,14 @@ public class Decompiler {
                   break;
                 }
               }
-              //TODO: check for 5.2-style if cond then break end
-              if(loopback >= cond.begin || existsStatement) {
+              if(loopback < cond.begin && existsStatement) {
+                /* 5.2-style `if cond then break end` inside a while/repeat
+                 * whose block does not exist yet (conditions pop innermost
+                 * first): the condition's false-edge lands one past the
+                 * enclosing loop's backward jump, i.e. at the loop exit --
+                 * only a collapsed break jumps there. */
+                addCollapsedBreak(cond, cond.end, isBreak, syntheticBreak, backup);
+              } else if(loopback >= cond.begin || existsStatement) {
                 blocks.add(new IfThenEndBlock(function, cond, backup, r));
               } else {
                 skip[cond.end - 1] = true;
@@ -1169,11 +1213,13 @@ public class Decompiler {
         }
       }
     }
-    // Remove breaks that were later parsed as else jumps
+    // Remove breaks that were later parsed as else jumps. Only JMP-derived
+    // breaks qualify: a synthesized break (5.2-style collapsed
+    // `if cond then break end`) has no JMP of its own and must survive.
     ListIterator<Block> iter = blocks.listIterator();
     while(iter.hasNext()) {
       Block block = iter.next();
-      if(skip[block.begin] && block instanceof Break) {
+      if(skip[block.begin] && block instanceof Break && !((Break) block).synthetic) {
         iter.remove();
       }
     }
@@ -1232,6 +1278,32 @@ public class Decompiler {
     return enclosing == outer ? null : enclosing;
   }
   
+  /**
+   * Reconstructs a 5.2-style collapsed {@code if cond then break end}: luac's
+   * jump-to-jump optimization deletes the separate break JMP, leaving the
+   * condition jump itself targeting the loop exit with inverted sense, so no
+   * instruction remains for the JMP handler to mark as a break. Synthesizes
+   * an inverted, empty if holding a synthetic {@link Break}. Both blocks must
+   * pop at a non-skipped line or processSequence drops their statements, so
+   * they sit just before the first line that stays real; the loop's closing
+   * jump ({@code breakTarget - 1}) is treated as skipped because the
+   * enclosing while may only mark it later.
+   */
+  private void addCollapsedBreak(Branch cond, int breakTarget, boolean[] isBreak, boolean[] syntheticBreak, Stack<Branch> backup) {
+    int at = cond.begin;
+    while(at <= length && (skip[at] || at == breakTarget - 1)) at++;
+    Branch inverted = cond.invert();
+    inverted.begin = at;
+    inverted.end = at;
+    if(!isBreak[at - 1]) {
+      isBreak[at - 1] = true;
+      Break synthesized = new Break(function, at - 1, breakTarget);
+      synthesized.synthetic = true;
+      blocks.add(synthesized);
+    }
+    blocks.add(new IfThenEndBlock(function, inverted, backup, r));
+  }
+
   private Block enclosingUnprotectedBlock(int line) {
     //Assumes the outer block is first
     Block outer = blocks.get(0);

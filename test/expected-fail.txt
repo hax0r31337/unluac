@@ -10,52 +10,42 @@
 # Phase 3 (chain-based stripped variable model, 2026-07-31) fixed the
 # finding-1 corruption: stripped mode no longer drops condition loads or
 # duplicates inlined expressions, and while/for/repeat conditions reconstruct.
-# review_repro, compare_global, while_compound, nested_calls, for_generic/numeric,
-# condition_folds and return_fold now round-trip (most on both versions). The
-# entries below are the remaining, non-corrupting gaps.
+# Phase 4 (loop/tailcall reconstruction, 2026-07-31) fixed the remaining
+# semantic defects: the paired RETURN after TAILCALL no longer fabricates
+# dead trailing assignments, captured locals declare at their defining
+# assignment (`local f = function` instead of a top declaration drifting
+# through LOADNIL), and 5.2-style collapsed `if cond then break end` --
+# both the spurious break from upvalue-close JMPs and the lost break from
+# jump-to-jump-optimized condition jumps -- reconstructs correctly in for,
+# while and repeat loops on both the plain and stripped paths. The entries
+# below are the remaining, non-corrupting gaps.
 
-# --- Tailcall reconstruction (Phase 4) ---
-# `return obj:method(x)` decompiles as `do return obj:method(x) end` followed
-# by a dead assignment of the pre-tailcall SELF/argument registers. Semantics
-# are preserved (the trailing statement is unreachable) but it is neither
-# byte-exact nor a fixpoint.
-method_calls@5.1-stripped:oracle
-method_calls@5.1-stripped:pipeline
-method_calls@5.3-stripped:oracle
-method_calls@5.3-stripped:pipeline
-varargs@5.1-stripped:oracle
-varargs@5.1-stripped:pipeline
-varargs@5.3-stripped:oracle
-varargs@5.3-stripped:pipeline
-
-# --- Local-function / closure scoping (Phase 4-5) ---
-# `local function f` recompiles from stripped as `local f; f = function` (the
-# self-reference slot is declared then assigned), and closures that capture a
-# reused register still bind by whole-register scope. Output runs correctly
-# but register allocation and scoping differ from the original.
+# --- Captured-register scope granularity (Phase 5) ---
+# A register captured as an upvalue keeps a single whole-register chain, so
+# unrelated scratch reuse of that register (a call's MOVE, a later distinct
+# local) merges into the one declared variable. Output is semantically
+# correct (the pipeline fixpoint passes) but register allocation and scoping
+# differ from the original, so the oracle's bytecode equality misses.
 module_table@5.1-stripped:oracle
-module_table@5.1-stripped:pipeline
 module_table@5.3-stripped:oracle
-module_table@5.3-stripped:pipeline
 closure_capture@5.1-stripped:oracle
-closure_capture@5.1-stripped:pipeline
 closure_capture@5.3-stripped:oracle
-closure_capture@5.3-stripped:pipeline
-closure_folds@5.3-stripped:oracle
-closure_folds@5.3-stripped:pipeline
 
-# --- Lua 5.3 verbatim byte-exactness (oracle only; pipeline passes) ---
-# These reconstruct with correct semantics -- the pipeline fixpoint passes on
-# both versions -- but the 5.3 verbatim recompile allocates registers or
-# orders a compare differently from the original, so the oracle's bytecode
-# equality check misses. (5.1 oracle already passes for all of these.)
+# --- Table constructor with hash entry + open array part (oracle only) ---
+# `{n = select("#", ...), ...}` decompiles as `{...}` plus a separate
+# `t.n = ...` statement: equivalent semantics, different SETTABLE/SETLIST
+# order and NEWTABLE size hints. Pipeline passes.
+varargs@5.1-stripped:oracle
+varargs@5.3-stripped:oracle
+
+# --- Verbatim byte-exactness (oracle only; pipeline passes) ---
+# These reconstruct with correct semantics but the verbatim recompile
+# allocates registers or orders a compare differently from the original,
+# so the oracle's bytecode equality check misses.
 condition_folds@5.1-stripped:oracle
 condition_folds@5.3-stripped:oracle
-for_generic@5.3-stripped:oracle
-for_numeric@5.3-stripped:oracle
 return_fold@5.1-stripped:oracle
 return_fold@5.3-stripped:oracle
-while_compound@5.3-stripped:oracle
 
 # --- Multi-assignment does not round-trip (pre-existing, all modes) ---
 # `x, y, a = y, x` decompiles with an explicit trailing nil and a swap order
@@ -68,14 +58,3 @@ multi_assign@5.1-plain:oracle
 multi_assign@5.1-plain:pipeline
 multi_assign@5.3-plain:oracle
 multi_assign@5.3-plain:pipeline
-
-# --- Lua 5.3 plain-mode defects (pre-existing, found by this harness) ---
-# `if cond then break end` inside loops loses the break (for_numeric,
-# for_generic, while_compound) or gains a spurious one (closure_capture),
-# and `local function f` decompiles as `local f = function` (scope diff).
-# These are in the debug-info path, unaffected by the stripped variable model.
-closure_capture@5.3-plain:oracle
-closure_capture@5.3-plain:pipeline
-for_generic@5.3-plain:oracle
-for_numeric@5.3-plain:oracle
-while_compound@5.3-plain:oracle

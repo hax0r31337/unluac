@@ -16,11 +16,11 @@ import unluac.parse.LFunction;
  * jumps, numeric and generic for-loop structure, and terminal instructions
  * (RETURN/TAILCALL) all contribute edges.
  *
- * Phantom lines -- codepoints that are data rather than executed
- * instructions: the MOVE/GETUPVAL upvalue bindings after CLOSURE in Lua
- * 5.0/5.1, the raw count word after SETLIST with C == 0, and EXTRAARG after
- * LOADKX -- are attributed to the containing block but excluded from flow
- * computation; see {@link #isPhantom}.
+ * Phantom lines -- codepoints that carry no source-level semantics: the
+ * MOVE/GETUPVAL upvalue bindings after CLOSURE in Lua 5.0/5.1, the raw count
+ * word after SETLIST with C == 0, EXTRAARG after LOADKX, and the mechanical
+ * RETURN paired with a TAILCALL -- are attributed to the containing block but
+ * excluded from flow computation; see {@link #isPhantom}.
  */
 public class ControlFlowGraph {
 
@@ -149,6 +149,14 @@ public class ControlFlowGraph {
           break;
         case LOADKX:
           if(line + 1 <= length) {
+            phantom[line + 1] = true;
+          }
+          break;
+        case TAILCALL:
+          // The paired RETURN only forwards the tailcall's results; its open
+          // (B == 0) operand range must not read as uses of the argument
+          // registers, or each one becomes a spurious use-only local chain.
+          if(line + 1 <= length && code.op(line + 1) == Op.RETURN) {
             phantom[line + 1] = true;
           }
           break;

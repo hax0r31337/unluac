@@ -47,6 +47,9 @@ public class LifetimeAnalysis {
     public int register;
     public int kind;
     public boolean captured;
+    /** A read of this chain reached the function entry (anomalous bytecode);
+     * the declaration is pinned to the function top. */
+    public boolean entryFallback;
     /** Whether every use of this chain is a generic-for iterator consumption
      * (see {@link #USE_LOOPSETUP}); such a chain must stay inlinable. */
     public boolean loopSetup;
@@ -808,6 +811,7 @@ public class LifetimeAnalysis {
       // anomalous bytecode; declare from the top to stay safe.
       chain.kind = Chain.LOCAL;
       chain.begin = 0;
+      chain.entryFallback = true;
       return;
     }
     int reads = chain.uses.size();
@@ -859,6 +863,7 @@ public class LifetimeAnalysis {
           if(first(a) <= last(b) && first(b) <= last(a)) {
             a.defs.addAll(b.defs);
             a.uses.addAll(b.uses);
+            a.entryFallback |= b.entryFallback;
             chains.remove(j);
             changed = true;
           }
@@ -893,11 +898,27 @@ public class LifetimeAnalysis {
     int outerScopeEnd = length + function.header.version.getOuterBlockScopeAdjustment();
     for(Chain chain : chains) {
       if(chain.kind != Chain.LOCAL) continue;
-      if(chain.begin == 0 && !chain.defs.isEmpty() && rootIsEntryFallback(chain)) {
+      if(chain.entryFallback && !chain.defs.isEmpty()) {
         // begin already forced to 0
-      } else {
+      } else if(chain.defs.isEmpty()) {
         chain.begin = first(chain);
         if(chain.begin == Integer.MAX_VALUE) chain.begin = 0;
+      } else {
+        // Declare at the first definition. A captured chain unions every def
+        // site (the closure aliases the register), which used to read as an
+        // entry web and pin the declaration to the function top; the
+        // dominance check below is what actually guarantees the declaration
+        // is in scope everywhere. Two cases must keep the top declaration:
+        // a use preceding every def, and a closure capturing the register it
+        // is itself assigned to (`local function f`) -- declaring at the
+        // CLOSURE line would make the self-reference fall out of scope.
+        int firstDef = Integer.MAX_VALUE;
+        for(int line : chain.defs) firstDef = Math.min(firstDef, line);
+        if(first(chain) < firstDef || capturesOwnDef(chain)) {
+          chain.begin = 0;
+        } else {
+          chain.begin = firstDef;
+        }
       }
       chain.end = Math.min(Math.max(last(chain), chain.begin), outerScopeEnd);
       // The first def must dominate every other member for the declaration to
@@ -920,11 +941,18 @@ public class LifetimeAnalysis {
     }
   }
 
-  private boolean rootIsEntryFallback(Chain chain) {
-    int register = chain.register;
-    if(chain.defs.isEmpty()) return true;
-    int site = defSiteAt(register, chain.defs.get(0));
-    return site >= 0 && find(register, 0) == find(register, site);
+  /** Whether some def line of the chain is a CLOSURE capturing the chain's
+   * own register (`local function f` self-reference). */
+  private boolean capturesOwnDef(Chain chain) {
+    for(int line : chain.defs) {
+      int[] regs = useRegs[line];
+      for(int i = 0; i < regs.length; i++) {
+        if(regs[i] == chain.register && (useFlags[line][i] & USE_CAPTURE) != 0) {
+          return true;
+        }
+      }
+    }
+    return false;
   }
 
   private boolean firstDefDominates(Chain chain) {
