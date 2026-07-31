@@ -43,6 +43,8 @@ public class AnalysisTest {
     testChainCapture();
     testChainForLoop();
     testChainTestSet();
+    testChainGenericForSetup();
+    testDominanceUnreachablePred();
     if(failures != 0) {
       System.out.println("FAILED: " + failures + " analysis test failure(s)");
       System.exit(1);
@@ -343,6 +345,46 @@ public class AnalysisTest {
     List<Chain> r2 = chains(f, 2);
     check(r2.size() == 1 && r2.get(0).kind == Chain.TEMP && r2.get(0).defs.size() == 2,
         "testset: both arms should form one TEMP set-chain, got " + r2);
+  }
+
+  private static void testChainGenericForSetup() {
+    // 1..3 LOADK s0..s2 (iterator triple); 4 JMP +1 (->6 TFORLOOP);
+    // 5 body LOADK s5; 6 TFORLOOP s0 C=2; 7 JMP -3 (->5); 8 RETURN
+    Func f = new Func();
+    f.add(iABx(LOADK, 0, 0));
+    f.add(iABx(LOADK, 1, 0));
+    f.add(iABx(LOADK, 2, 0));
+    f.add(iAsBx(JMP, 0, 1));
+    f.add(iABx(LOADK, 5, 0));
+    f.add(iABC(TFORLOOP, 0, 0, 2));
+    f.add(iAsBx(JMP, 0, -3));
+    f.add(iABC(RETURN, 0, 1, 0));
+    for(int register = 0; register <= 2; register++) {
+      List<Chain> chains = chains(f, register);
+      check(chains.size() == 1 && chains.get(0).kind == Chain.TEMP && chains.get(0).loopSetup,
+          "generic-for: r" + register + " iterator slot should be an inlinable loopSetup TEMP, got " + chains);
+    }
+    check(count(chains(f, 3), Chain.LOOP) == 1, "generic-for: explicit var r3 should be LOOP");
+    check(count(chains(f, 4), Chain.LOOP) == 1, "generic-for: explicit var r4 should be LOOP");
+  }
+
+  private static void testDominanceUnreachablePred() {
+    // 1 LOADK s0; 2 JMP +1 (->4, skipping line 3);
+    // 3 unreachable JMP +0 (->4); 4 RETURN. Line 3 is a dead predecessor of
+    // the block at line 4; it must not strip line 1's block from 4's
+    // dominators.
+    Func f = new Func();
+    f.add(iABx(LOADK, 0, 0));
+    f.add(iAsBx(JMP, 0, 1));
+    f.add(iAsBx(JMP, 0, 0));
+    f.add(iABC(RETURN, 0, 1, 0));
+    LFunction lf = parse(f);
+    Code code = new Code(lf);
+    ControlFlowGraph cfg = new ControlFlowGraph(lf, code);
+    BasicBlock entry = cfg.blockAt(1);
+    BasicBlock ret = cfg.blockAt(4);
+    check(cfg.dominates(entry, ret),
+        "dominance: entry must dominate the return block despite an unreachable predecessor");
   }
 
   private static void testSetListPhantom() {

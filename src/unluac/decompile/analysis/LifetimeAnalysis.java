@@ -47,6 +47,9 @@ public class LifetimeAnalysis {
     public int register;
     public int kind;
     public boolean captured;
+    /** Whether every use of this chain is a generic-for iterator consumption
+     * (see {@link #USE_LOOPSETUP}); such a chain must stay inlinable. */
+    public boolean loopSetup;
     /** First definition line; the declaration site for LOCAL chains. 0 means
      * "declare at function top" (non-dominating first def fallback). */
     public int begin;
@@ -76,6 +79,12 @@ public class LifetimeAnalysis {
   // Use flags.
   private static final int USE_CAPTURE = 1;
   private static final int USE_OPEN = 2;
+  // A generic-for's iterator triple (function, state, control) is consumed
+  // once at loop entry; the TForBlock machinery re-materializes it into the
+  // `for ... in <iterator>` clause, so its producing chain must stay
+  // inlinable (never a named local) even though a multi-result call produces
+  // it -- otherwise a dead `do local f,s,c = pairs(t) end` block leaks out.
+  private static final int USE_LOOPSETUP = 4;
 
   private final LFunction function;
   private final Code code;
@@ -304,9 +313,9 @@ public class LifetimeAnalysis {
         int target = line + 1 + code.sBx(line);
         if(target >= 1 && target <= length && code.op(target) == tforTarget && code.sBx(line) >= 0) {
           int tA = code.A(target);
-          use(tA, 0);
-          use(tA + 1, 0);
-          use(tA + 2, 0);
+          use(tA, USE_LOOPSETUP);
+          use(tA + 1, USE_LOOPSETUP);
+          use(tA + 2, USE_LOOPSETUP);
         }
         break;
       }
@@ -390,9 +399,9 @@ public class LifetimeAnalysis {
         break;
       case TFORPREP:
         // Lua 5.0: jumps to its TFORLOOP; the loop state is consumed there.
-        use(A, 0);
-        use(A + 1, 0);
-        use(A + 2, 0);
+        use(A, USE_LOOPSETUP);
+        use(A + 1, USE_LOOPSETUP);
+        use(A + 2, USE_LOOPSETUP);
         break;
       case TFORCALL:
         for(int index = 1; index <= C; index++) {
@@ -718,6 +727,8 @@ public class LifetimeAnalysis {
       }
       int siteCount = defLines[register].length;
       Chain[] byRoot = new Chain[siteCount];
+      boolean[] nonLoopSetupUse = new boolean[siteCount];
+      boolean[] anyLoopSetupUse = new boolean[siteCount];
       for(int site = 0; site < siteCount; site++) {
         int root = find(register, site);
         Chain chain = byRoot[root];
@@ -734,7 +745,13 @@ public class LifetimeAnalysis {
         int[] regs = useRegs[line];
         for(int i = 0; i < regs.length; i++) {
           if(regs[i] == register) {
-            byRoot[find(register, webAtUse[line][i])].uses.add(line);
+            int root = find(register, webAtUse[line][i]);
+            byRoot[root].uses.add(line);
+            if((useFlags[line][i] & USE_LOOPSETUP) != 0) {
+              anyLoopSetupUse[root] = true;
+            } else {
+              nonLoopSetupUse[root] = true;
+            }
           }
         }
       }
@@ -742,6 +759,7 @@ public class LifetimeAnalysis {
         Chain chain = byRoot[root];
         if(chain == null) continue;
         if(chain.defs.isEmpty() && chain.uses.isEmpty()) continue; // bare entry web
+        chain.loopSetup = anyLoopSetupUse[root] && !nonLoopSetupUse[root];
         classify(chain, register, root);
         chains.add(chain);
       }
@@ -765,6 +783,14 @@ public class LifetimeAnalysis {
     boolean isEntryWeb = rootHasEntry(register, root);
     if((flags & DEF_LOOP) != 0) {
       chain.kind = Chain.LOOP;
+      return;
+    }
+    if(chain.loopSetup && !chain.captured) {
+      // The whole chain feeds only a generic-for iterator triple, consumed
+      // once at loop entry; keep it inlinable so the TForBlock materializes
+      // it into the `for ... in <iterator>` clause rather than a dead
+      // `do local f,s,c = pairs(t) end` block leaking above the loop.
+      chain.kind = Chain.TEMP;
       return;
     }
     if(chain.captured) {
