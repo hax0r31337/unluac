@@ -26,6 +26,62 @@ public class FunctionCall extends Expression {
     }
     return index;
   }
+
+  @Override
+  public int localReadCount(unluac.decompile.Declaration decl) {
+    int count = function.localReadCount(decl);
+    for(Expression argument : arguments) {
+      count += argument.localReadCount(decl);
+    }
+    return count;
+  }
+
+  @Override
+  public unluac.decompile.Declaration getHeadLocal() {
+    // For a method call the receiver object is shared by reference between the
+    // function and the first argument; folding a value into it would break the
+    // ':' sugar. Method receivers are virtually never single-use loads anyway.
+    if(isMethodCall()) return null;
+    return function.getHeadLocal();
+  }
+
+  @Override
+  public boolean isPure() {
+    return false;
+  }
+
+  @Override
+  public boolean pureLeftContext(unluac.decompile.Declaration decl) {
+    // The call itself is sequenced after its sub-expressions, so a read inside
+    // the function or an argument only has to clear the call-free parts that
+    // precede it in evaluation order.
+    if(function.localReadCount(decl) > 0) {
+      return function.pureLeftContext(decl);
+    }
+    if(!function.isPure()) return false;
+    for(int i = 0; i < arguments.length; i++) {
+      if(arguments[i].localReadCount(decl) > 0) {
+        return arguments[i].pureLeftContext(decl);
+      }
+      if(!arguments[i].isPure()) return false;
+    }
+    return true;
+  }
+
+  @Override
+  public Expression replaceLocal(unluac.decompile.Declaration decl, Expression replacement) {
+    Expression newFunction = function.replaceLocal(decl, replacement);
+    Expression[] newArgs = null;
+    for(int i = 0; i < arguments.length; i++) {
+      Expression r = arguments[i].replaceLocal(decl, replacement);
+      if(r != arguments[i]) {
+        if(newArgs == null) newArgs = arguments.clone();
+        newArgs[i] = r;
+      }
+    }
+    if(newFunction == function && newArgs == null) return this;
+    return new FunctionCall(newFunction, newArgs == null ? arguments : newArgs, multiple);
+  }
   
   @Override
   public boolean isMultiple() {

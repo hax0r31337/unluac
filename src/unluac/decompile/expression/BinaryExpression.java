@@ -27,6 +27,37 @@ public class BinaryExpression extends Expression {
   public int getConstantIndex() {
     return Math.max(left.getConstantIndex(), right.getConstantIndex());
   }
+
+  @Override
+  public int localReadCount(unluac.decompile.Declaration decl) {
+    return left.localReadCount(decl) + right.localReadCount(decl);
+  }
+
+  @Override
+  public unluac.decompile.Declaration getHeadLocal() {
+    return left.getHeadLocal();
+  }
+
+  @Override
+  public boolean isPure() {
+    return left.isPure() && right.isPure();
+  }
+
+  @Override
+  public boolean pureLeftContext(unluac.decompile.Declaration decl) {
+    if(left.localReadCount(decl) > 0) {
+      return left.pureLeftContext(decl);
+    }
+    return left.isPure() && right.pureLeftContext(decl);
+  }
+
+  @Override
+  public Expression replaceLocal(unluac.decompile.Declaration decl, Expression replacement) {
+    Expression newLeft = left.replaceLocal(decl, replacement);
+    Expression newRight = right.replaceLocal(decl, replacement);
+    if(newLeft == left && newRight == right) return this;
+    return new BinaryExpression(op, newLeft, newRight, precedence, associativity);
+  }
   
   @Override
   public boolean beginsWithParen() {

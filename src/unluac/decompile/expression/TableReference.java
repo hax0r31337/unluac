@@ -18,6 +18,37 @@ public class TableReference extends Expression {
   public int getConstantIndex() {
     return Math.max(table.getConstantIndex(), index.getConstantIndex());
   }
+
+  @Override
+  public int localReadCount(unluac.decompile.Declaration decl) {
+    return table.localReadCount(decl) + index.localReadCount(decl);
+  }
+
+  @Override
+  public unluac.decompile.Declaration getHeadLocal() {
+    return table.getHeadLocal();
+  }
+
+  @Override
+  public boolean isPure() {
+    return table.isPure() && index.isPure();
+  }
+
+  @Override
+  public boolean pureLeftContext(unluac.decompile.Declaration decl) {
+    if(table.localReadCount(decl) > 0) {
+      return table.pureLeftContext(decl);
+    }
+    return table.isPure() && index.pureLeftContext(decl);
+  }
+
+  @Override
+  public Expression replaceLocal(unluac.decompile.Declaration decl, Expression replacement) {
+    Expression newTable = table.replaceLocal(decl, replacement);
+    Expression newIndex = index.replaceLocal(decl, replacement);
+    if(newTable == table && newIndex == index) return this;
+    return new TableReference(newTable, newIndex);
+  }
   
   @Override
   public void print(Decompiler d, Output out) {

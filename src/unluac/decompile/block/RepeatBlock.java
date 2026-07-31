@@ -38,7 +38,12 @@ public class RepeatBlock extends Block {
   public void addStatement(Statement statement) {
     statements.add(statement);
   }
-  
+
+  @Override
+  public List<Statement> getStatements() {
+    return statements;
+  }
+
   @Override
   public boolean isUnprotected() {
     return false;

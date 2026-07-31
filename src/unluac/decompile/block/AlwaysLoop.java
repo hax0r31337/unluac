@@ -55,4 +55,9 @@ public class AlwaysLoop extends Block {
   public void addStatement(Statement statement) {
     statements.add(statement);
   }
+
+  @Override
+  public List<Statement> getStatements() {
+    return statements;
+  }
 }

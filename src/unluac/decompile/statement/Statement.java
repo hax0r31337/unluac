@@ -2,9 +2,11 @@ package unluac.decompile.statement;
 
 import java.util.List;
 
+import unluac.decompile.Declaration;
 import unluac.decompile.Decompiler;
 import unluac.decompile.Output;
 import unluac.decompile.block.IfThenElseBlock;
+import unluac.decompile.expression.Expression;
 
 abstract public class Statement {
 
@@ -46,5 +48,46 @@ abstract public class Statement {
   public boolean beginsWithParen() {
     return false;
   }
-  
+
+  // ==== Aggressive assignment-elimination support ====
+  // See unluac.decompile.Optimizer. A statement reports how many times a local
+  // is read, which local (if any) is its first-evaluated leaf, and can fold a
+  // propagated value into that head position. The default behaviour is "this
+  // statement is opaque": an unknown read count (-1) keeps the Optimizer from
+  // touching anything it does not understand.
+
+  public int localReadCount(Declaration decl) {
+    return -1;
+  }
+
+  public Declaration getHeadLocal() {
+    return null;
+  }
+
+  /**
+   * Given that {@code decl} is read exactly once in this statement, whether
+   * everything evaluated before that read is side-effect free (see
+   * {@link Expression#pureLeftContext}). Returns false for statements the
+   * Optimizer does not model.
+   */
+  public boolean pureLeftContext(Declaration decl) {
+    return false;
+  }
+
+  /**
+   * Replaces the (single) read of {@code decl} in this statement with
+   * {@code replacement}.
+   */
+  public void replaceLocalUse(Declaration decl, Expression replacement) {
+    // no-op by default
+  }
+
+  /**
+   * Whether this statement assigns to the given declaration as one of its
+   * targets.
+   */
+  public boolean assignsTarget(Declaration decl) {
+    return false;
+  }
+
 }

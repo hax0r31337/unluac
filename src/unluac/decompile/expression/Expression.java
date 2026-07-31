@@ -3,6 +3,7 @@ package unluac.decompile.expression;
 import java.util.List;
 
 import unluac.decompile.Constant;
+import unluac.decompile.Declaration;
 import unluac.decompile.Decompiler;
 import unluac.decompile.Output;
 import unluac.decompile.target.Target;
@@ -285,5 +286,63 @@ abstract public class Expression {
   public boolean isEnvironmentTable(Decompiler d) {
     return false;
   }
-  
+
+  // ==== Aggressive assignment-elimination support ====
+  // These three methods give the post-decompilation Optimizer a minimal way to
+  // walk an expression tree looking for references to a particular local: how
+  // many times it is read, whether it is the left-most (first-evaluated) leaf,
+  // and a way to substitute the value of a single-use temporary back into the
+  // place where it is consumed. Default implementations treat the expression as
+  // a leaf with no local references.
+
+  /**
+   * The number of times the given local declaration is read within this
+   * expression.
+   */
+  public int localReadCount(Declaration decl) {
+    return 0;
+  }
+
+  /**
+   * The declaration referenced by the left-most leaf of this expression in
+   * evaluation order (the first thing Lua evaluates), if that leaf is a local
+   * variable; otherwise {@code null}. Used as a fast path: a value folded into
+   * the head position never reorders a side effect ahead of itself.
+   */
+  public Declaration getHeadLocal() {
+    return null;
+  }
+
+  /**
+   * Whether evaluating this expression has no observable side effect -- i.e. it
+   * contains no function call (and no vararg expansion). A pure value may be
+   * moved to a later evaluation point as long as nothing in between writes what
+   * it reads. (Metamethod-triggering reads of globals/fields are treated as pure,
+   * the standard decompiler assumption.)
+   */
+  public boolean isPure() {
+    return true;
+  }
+
+  /**
+   * Given that {@code decl} is read exactly once somewhere in this expression,
+   * whether everything evaluated <em>before</em> that read is side-effect free
+   * (call-free). If so, a pure value may be substituted at that read without any
+   * preceding side effect changing what the value observes. Only called on a
+   * subtree known to contain the read.
+   */
+  public boolean pureLeftContext(Declaration decl) {
+    return true;
+  }
+
+  /**
+   * Returns a copy of this expression with every reference to {@code decl}
+   * replaced by {@code replacement}. Identity-preserving: returns {@code this}
+   * unchanged when {@code decl} does not occur, so unrelated sharing (such as a
+   * method call's receiver/first-argument aliasing) is left intact.
+   */
+  public Expression replaceLocal(Declaration decl, Expression replacement) {
+    return this;
+  }
+
 }

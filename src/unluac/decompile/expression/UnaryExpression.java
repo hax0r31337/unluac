@@ -23,6 +23,33 @@ public class UnaryExpression extends Expression {
   public int getConstantIndex() {
     return expression.getConstantIndex();
   }
+
+  @Override
+  public int localReadCount(unluac.decompile.Declaration decl) {
+    return expression.localReadCount(decl);
+  }
+
+  @Override
+  public unluac.decompile.Declaration getHeadLocal() {
+    return expression.getHeadLocal();
+  }
+
+  @Override
+  public boolean isPure() {
+    return expression.isPure();
+  }
+
+  @Override
+  public boolean pureLeftContext(unluac.decompile.Declaration decl) {
+    return expression.pureLeftContext(decl);
+  }
+
+  @Override
+  public Expression replaceLocal(unluac.decompile.Declaration decl, Expression replacement) {
+    Expression newExpr = expression.replaceLocal(decl, replacement);
+    if(newExpr == expression) return this;
+    return new UnaryExpression(op, newExpr, precedence);
+  }
   
   @Override
   public void print(Decompiler d, Output out) {

@@ -8,6 +8,7 @@ import unluac.decompile.Decompiler;
 import unluac.decompile.Output;
 import unluac.decompile.expression.Expression;
 import unluac.decompile.target.Target;
+import unluac.decompile.target.VariableTarget;
 
 public class Assignment extends Statement {
 
@@ -42,6 +43,82 @@ public class Assignment extends Statement {
       }
     }
     return false;
+  }
+
+  public boolean isDeclare() {
+    return declare;
+  }
+
+  @Override
+  public int localReadCount(Declaration decl) {
+    int count = 0;
+    for(Expression value : values) {
+      count += value.localReadCount(decl);
+    }
+    for(Target target : targets) {
+      count += target.localReadCount(decl);
+    }
+    return count;
+  }
+
+  @Override
+  public Declaration getHeadLocal() {
+    // Only a single plain local-target assignment exposes a head that can be
+    // folded into; for those, nothing is evaluated before the value expression.
+    if(targets.size() != 1 || !(targets.get(0) instanceof VariableTarget)) {
+      return null;
+    }
+    return values.get(0).getHeadLocal();
+  }
+
+  @Override
+  public boolean pureLeftContext(Declaration decl) {
+    // Only model assignments whose targets are plain locals (no table/index
+    // sub-expressions evaluated before the values).
+    if(!allTargetsLocal()) return false;
+    for(Expression value : values) {
+      if(value.localReadCount(decl) > 0) {
+        return value.pureLeftContext(decl);
+      }
+      if(!value.isPure()) return false;
+    }
+    return true;
+  }
+
+  @Override
+  public void replaceLocalUse(Declaration decl, Expression replacement) {
+    for(int i = 0; i < values.size(); i++) {
+      values.set(i, values.get(i).replaceLocal(decl, replacement));
+    }
+  }
+
+  /** All values are side-effect free. */
+  public boolean valuesPure() {
+    for(Expression value : values) {
+      if(!value.isPure()) return false;
+    }
+    return true;
+  }
+
+  private boolean allTargetsLocal() {
+    for(Target target : targets) {
+      if(!(target instanceof VariableTarget)) return false;
+    }
+    return true;
+  }
+
+  /**
+   * The declarations written by this assignment when every target is a plain
+   * local variable; {@code null} if any target is a table/global/upvalue (which
+   * would carry a side effect or sub-expression evaluation).
+   */
+  public List<Declaration> localTargets() {
+    if(!allTargetsLocal()) return null;
+    List<Declaration> result = new ArrayList<Declaration>(targets.size());
+    for(Target target : targets) {
+      result.add(((VariableTarget) target).decl);
+    }
+    return result;
   }
   
   public int getArity() {

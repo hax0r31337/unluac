@@ -16,6 +16,16 @@ public class TableTarget extends Target {
   }
 
   @Override
+  public int localReadCount(unluac.decompile.Declaration decl) {
+    return table.localReadCount(decl) + index.localReadCount(decl);
+  }
+
+  @Override
+  public unluac.decompile.Declaration getHeadLocal() {
+    return table.getHeadLocal();
+  }
+
+  @Override
   public void print(Decompiler d, Output out) {
     new TableReference(table, index).print(d, out);
   }

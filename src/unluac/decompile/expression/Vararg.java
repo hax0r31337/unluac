@@ -34,5 +34,12 @@ public class Vararg extends Expression {
   public boolean isMultiple() {
     return multiple;
   }
-  
+
+  @Override
+  public boolean isPure() {
+    // Vararg is side-effect free but its multiple-value expansion makes moving it
+    // into another evaluation position unsafe in general; treat as not movable.
+    return false;
+  }
+
 }

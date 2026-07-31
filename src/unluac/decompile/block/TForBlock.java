@@ -43,7 +43,12 @@ public class TForBlock extends Block {
   
   @Override
   public void addStatement(Statement statement) {
-    statements.add(statement);    
+    statements.add(statement);
+  }
+
+  @Override
+  public List<Statement> getStatements() {
+    return statements;
   }
 
   @Override

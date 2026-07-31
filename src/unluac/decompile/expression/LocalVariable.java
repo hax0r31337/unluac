@@ -12,7 +12,26 @@ public class LocalVariable extends Expression {
     super(PRECEDENCE_ATOMIC);
     this.decl = decl;
   }
-  
+
+  public Declaration getDeclaration() {
+    return decl;
+  }
+
+  @Override
+  public int localReadCount(Declaration decl) {
+    return this.decl == decl ? 1 : 0;
+  }
+
+  @Override
+  public Declaration getHeadLocal() {
+    return decl;
+  }
+
+  @Override
+  public Expression replaceLocal(Declaration decl, Expression replacement) {
+    return this.decl == decl ? replacement : this;
+  }
+
   @Override
   public int getConstantIndex() {
     return -1;

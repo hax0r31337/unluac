@@ -51,7 +51,12 @@ public class IfThenElseBlock extends Block {
   public void addStatement(Statement statement) {
     statements.add(statement);
   }
-  
+
+  @Override
+  public List<Statement> getStatements() {
+    return statements;
+  }
+
   @Override
   public int scopeEnd() {
     return end - 2;

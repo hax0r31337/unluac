@@ -50,6 +50,32 @@ public class TableLiteral extends Expression {
     }
     return index;
   }
+
+  @Override
+  public int localReadCount(unluac.decompile.Declaration decl) {
+    int count = 0;
+    for(Entry entry : entries) {
+      count += entry.key.localReadCount(decl);
+      count += entry.value.localReadCount(decl);
+    }
+    return count;
+  }
+
+  @Override
+  public boolean isPure() {
+    for(Entry entry : entries) {
+      if(!entry.key.isPure() || !entry.value.isPure()) return false;
+    }
+    return true;
+  }
+
+  @Override
+  public boolean pureLeftContext(unluac.decompile.Declaration decl) {
+    // Entries are emitted in a normalized order that doesn't necessarily match
+    // source evaluation order; don't reason about folding a value into a table
+    // constructor position.
+    return false;
+  }
   
   @Override
   public void print(Decompiler d, Output out) {

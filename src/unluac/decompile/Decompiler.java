@@ -124,6 +124,9 @@ public class Decompiler {
     handleBranches(true);
     outer = handleBranches(false);
     processSequence(1, length);
+    if(getConfiguration().eliminateAssignments) {
+      Optimizer.optimize(outer);
+    }
   }
   
   public void print() {

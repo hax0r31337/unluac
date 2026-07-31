@@ -1,5 +1,7 @@
 package unluac.decompile.block;
 
+import java.util.List;
+
 import unluac.decompile.Decompiler;
 import unluac.decompile.Registers;
 import unluac.decompile.operation.Operation;
@@ -20,7 +22,16 @@ abstract public class Block extends Statement implements Comparable<Block> {
   }
   
   abstract public void addStatement(Statement statement);
-  
+
+  /**
+   * The mutable list of statements this block contains, or {@code null} if it
+   * is not a simple statement container. Exposed so the post-decompilation
+   * {@link unluac.decompile.Optimizer} can rewrite block bodies in place.
+   */
+  public List<Statement> getStatements() {
+    return null;
+  }
+
   public boolean contains(Block block) {
     return begin <= block.begin && end >= block.end;
   }

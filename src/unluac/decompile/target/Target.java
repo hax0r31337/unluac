@@ -25,9 +25,27 @@ abstract public class Target {
   public boolean isFunctionName() {
     return true;
   }
-  
+
   public boolean beginsWithParen() {
     return false;
   }
-  
+
+  /**
+   * The number of times the given local is read within this target (only table
+   * targets read anything; a plain variable target is a pure write). See
+   * unluac.decompile.Optimizer.
+   */
+  public int localReadCount(Declaration decl) {
+    return 0;
+  }
+
+  /**
+   * The local referenced by this target's first-evaluated leaf, if any (the
+   * table expression of a table target). A plain variable target evaluates
+   * nothing, so returns {@code null}.
+   */
+  public Declaration getHeadLocal() {
+    return null;
+  }
+
 }

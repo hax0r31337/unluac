@@ -21,7 +21,12 @@ public class DoEndBlock extends Block {
   public void addStatement(Statement statement) {
     statements.add(statement);
   }
-  
+
+  @Override
+  public List<Statement> getStatements() {
+    return statements;
+  }
+
   @Override
   public boolean breakable() {
     return false;
