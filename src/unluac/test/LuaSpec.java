@@ -33,8 +33,13 @@ public class LuaSpec {
     if(isDefault) {
       return "";
     } else {
-      return Integer.toHexString(version);
+      // 0x51 -> "5.1", matching the conventional binary names (luac5.1).
+      return (version >> 4) + "." + (version & 0xF);
     }
+  }
+
+  public int getVersion() {
+    return version;
   }
   
   private String getNumberFormatString() {

@@ -47,6 +47,31 @@ jar {
     }
 }
 
+// Round-trip regression suite (PLAN.md Phase 0): compiles test/lua/ with the
+// system luac5.1/luac5.3, decompiles, and verifies the result. Known failures
+// live in test/expected-fail.txt.
+tasks.register('roundtrip', JavaExec) {
+    description = 'Runs the decompiler round-trip regression suite against test/lua.'
+    group = 'verification'
+    classpath = sourceSets.main.runtimeClasspath
+    mainClass = 'unluac.test.RoundTrip'
+    workingDir = projectDir
+    outputs.upToDateWhen { false }
+}
+
+// Optional smoke test over an external, uncommitted corpus of .luac files
+// (e.g. the private NeoX corpus): ./gradlew roundtripExternal -Pcorpus=<dir>
+tasks.register('roundtripExternal', JavaExec) {
+    description = 'Decompiles and recompile-checks every .luac under -Pcorpus=<dir>.'
+    group = 'verification'
+    classpath = sourceSets.main.runtimeClasspath
+    mainClass = 'unluac.test.ExternalRoundTrip'
+    workingDir = projectDir
+    onlyIf { project.hasProperty('corpus') }
+    args = project.hasProperty('corpus') ? [project.property('corpus').toString()] : []
+    outputs.upToDateWhen { false }
+}
+
 // Optional, application-specific deploy step carried over from the old
 // build.sh: drop the jar into the bulk-decompiler tool directory, but only
 // when that directory actually exists (it lives outside this repo).

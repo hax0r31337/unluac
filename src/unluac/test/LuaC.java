@@ -7,12 +7,18 @@ import java.io.InputStreamReader;
 public class LuaC {
 
   public static void compile(LuaSpec spec, String in, String out) throws IOException {
+    compile(spec, in, out, false);
+  }
+
+  public static void compile(LuaSpec spec, String in, String out, boolean strip) throws IOException {
     String luac = spec.getLuaCName();
     luac = System.getProperty(luac, luac);
     if(System.getProperty("os.name").contains("Windows")) {
       luac = luac + ".exe";
     }
-    ProcessBuilder pb = new ProcessBuilder(luac, "-o", out, in);
+    ProcessBuilder pb = strip
+      ? new ProcessBuilder(luac, "-s", "-o", out, in)
+      : new ProcessBuilder(luac, "-o", out, in);
     pb.directory(null);
     Process p = pb.start();
     while(true) {

@@ -1,6 +1,9 @@
 # My vibe coded changes to unluac
 
 - builds with gradle
+- tests: `./gradlew roundtrip` compiles `test/lua/` with the system
+  `luac5.1`/`luac5.3`, decompiles, and verifies the round-trip
+  (known failures are tracked in `test/expected-fail.txt`)
 - **Aggressive assignment elimination (on by default)**: a post-decompilation
   peephole pass that folds throwaway temporaries back into the statement that
   consumes them, the way a modern decompiler does. The Lua compiler constantly

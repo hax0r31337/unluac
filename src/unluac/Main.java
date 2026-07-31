@@ -77,7 +77,11 @@ public class Main {
   }
   
   public static void decompile(String in, String out) throws IOException {
-    LFunction lmain = file_to_function(in, new Configuration());
+    decompile(in, out, new Configuration());
+  }
+
+  public static void decompile(String in, String out, Configuration config) throws IOException {
+    LFunction lmain = file_to_function(in, config);
     Decompiler d = new Decompiler(lmain);
     d.decompile();
     final PrintStream pout = new PrintStream(out);
