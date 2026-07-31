@@ -1,95 +1,81 @@
-# Known-failing round-trip tests (PLAN.md Phase 0 baseline, recorded 2026-07-31).
+# Known-failing round-trip tests.
 #
 # One test id per line: <corpus-file>@<lua-version>-<stripped|plain>:<oracle|pipeline>
 # A listed test that starts PASSING fails the suite until its entry is removed --
-# that is how later phases claim their fixes.
+# that is how each phase claims its fixes.
 #
 # oracle   = verbatim decompile, recompile, bytecode must equal the original
 # pipeline = default transforms on; output must recompile and reach a fixpoint
+#
+# Phase 3 (chain-based stripped variable model, 2026-07-31) fixed the
+# finding-1 corruption: stripped mode no longer drops condition loads or
+# duplicates inlined expressions, and while/for/repeat conditions reconstruct.
+# review_repro, compare_global, while_compound, nested_calls, for_generic/numeric,
+# condition_folds and return_fold now round-trip (most on both versions). The
+# entries below are the remaining, non-corrupting gaps.
 
-# --- Stripped-mode corruption (PLAN.md finding 1; fixed by Phases 3-4) ---
-closure_capture@5.1-stripped:oracle
-closure_capture@5.1-stripped:pipeline
-closure_capture@5.3-stripped:oracle
-closure_capture@5.3-stripped:pipeline
-compare_global@5.1-stripped:oracle
-compare_global@5.3-stripped:oracle
-for_generic@5.1-stripped:oracle
-for_generic@5.1-stripped:pipeline
-for_generic@5.3-stripped:oracle
-for_generic@5.3-stripped:pipeline
-for_numeric@5.1-stripped:pipeline
-for_numeric@5.3-stripped:oracle
-for_numeric@5.3-stripped:pipeline
+# --- Tailcall reconstruction (Phase 4) ---
+# `return obj:method(x)` decompiles as `do return obj:method(x) end` followed
+# by a dead assignment of the pre-tailcall SELF/argument registers. Semantics
+# are preserved (the trailing statement is unreachable) but it is neither
+# byte-exact nor a fixpoint.
 method_calls@5.1-stripped:oracle
 method_calls@5.1-stripped:pipeline
 method_calls@5.3-stripped:oracle
 method_calls@5.3-stripped:pipeline
-module_table@5.1-stripped:oracle
-module_table@5.1-stripped:pipeline
-module_table@5.3-stripped:oracle
-module_table@5.3-stripped:pipeline
-multi_assign@5.1-stripped:oracle
-multi_assign@5.1-stripped:pipeline
-multi_assign@5.3-stripped:oracle
-multi_assign@5.3-stripped:pipeline
-nested_calls@5.1-stripped:oracle
-nested_calls@5.1-stripped:pipeline
-nested_calls@5.3-stripped:oracle
-nested_calls@5.3-stripped:pipeline
-review_repro@5.1-stripped:oracle
-review_repro@5.1-stripped:pipeline
-review_repro@5.3-stripped:oracle
-review_repro@5.3-stripped:pipeline
 varargs@5.1-stripped:oracle
 varargs@5.1-stripped:pipeline
 varargs@5.3-stripped:oracle
 varargs@5.3-stripped:pipeline
-while_compound@5.1-stripped:oracle
-while_compound@5.1-stripped:pipeline
-while_compound@5.3-stripped:oracle
-while_compound@5.3-stripped:pipeline
 
-# --- Phase 1 corpus additions (recorded 2026-07-31) ---
-# The Phase 1 semantics themselves hold (captured definitions survive, returns
-# fold), but stripped mode still hits the pre-Phase-3 issues: unused
-# register declarations at function top recompile to LOADNIL and break the
-# fixpoint, and closure scoping breaks the oracle (same class as
-# closure_capture above).
-closure_folds@5.1-stripped:oracle
-closure_folds@5.1-stripped:pipeline
+# --- Local-function / closure scoping (Phase 4-5) ---
+# `local function f` recompiles from stripped as `local f; f = function` (the
+# self-reference slot is declared then assigned), and closures that capture a
+# reused register still bind by whole-register scope. Output runs correctly
+# but register allocation and scoping differ from the original.
+module_table@5.1-stripped:oracle
+module_table@5.1-stripped:pipeline
+module_table@5.3-stripped:oracle
+module_table@5.3-stripped:pipeline
+closure_capture@5.1-stripped:oracle
+closure_capture@5.1-stripped:pipeline
+closure_capture@5.3-stripped:oracle
+closure_capture@5.3-stripped:pipeline
 closure_folds@5.3-stripped:oracle
 closure_folds@5.3-stripped:pipeline
-return_fold@5.1-stripped:oracle
-return_fold@5.1-stripped:pipeline
-return_fold@5.3-stripped:oracle
-return_fold@5.3-stripped:pipeline
 
-# --- Phase 2 corpus addition (recorded 2026-07-31) ---
-# The Phase 2 folds themselves hold (defs fold into if conditions and for
-# bounds, while/repeat conditions untouched, body reads block the fold), but
-# stripped mode still hits the same pre-Phase-3 issues as above: the unused
-# top-of-function declaration list recompiles to LOADNIL and renumbers every
-# register on round 2, breaking oracle and fixpoint.
+# --- Lua 5.3 verbatim byte-exactness (oracle only; pipeline passes) ---
+# These reconstruct with correct semantics -- the pipeline fixpoint passes on
+# both versions -- but the 5.3 verbatim recompile allocates registers or
+# orders a compare differently from the original, so the oracle's bytecode
+# equality check misses. (5.1 oracle already passes for all of these.)
 condition_folds@5.1-stripped:oracle
-condition_folds@5.1-stripped:pipeline
 condition_folds@5.3-stripped:oracle
-condition_folds@5.3-stripped:pipeline
+for_generic@5.3-stripped:oracle
+for_numeric@5.3-stripped:oracle
+return_fold@5.1-stripped:oracle
+return_fold@5.3-stripped:oracle
+while_compound@5.3-stripped:oracle
 
-# --- Lua 5.3 plain-mode defects (found by this harness 2026-07-31) ---
+# --- Multi-assignment does not round-trip (pre-existing, all modes) ---
+# `x, y, a = y, x` decompiles with an explicit trailing nil and a swap order
+# that recompiles to different bytecode. Independent of the variable model.
+multi_assign@5.1-stripped:oracle
+multi_assign@5.1-stripped:pipeline
+multi_assign@5.3-stripped:oracle
+multi_assign@5.3-stripped:pipeline
+multi_assign@5.1-plain:oracle
+multi_assign@5.1-plain:pipeline
+multi_assign@5.3-plain:oracle
+multi_assign@5.3-plain:pipeline
+
+# --- Lua 5.3 plain-mode defects (pre-existing, found by this harness) ---
 # `if cond then break end` inside loops loses the break (for_numeric,
 # for_generic, while_compound) or gains a spurious one (closure_capture),
 # and `local function f` decompiles as `local f = function` (scope diff).
+# These are in the debug-info path, unaffected by the stripped variable model.
 closure_capture@5.3-plain:oracle
 closure_capture@5.3-plain:pipeline
 for_generic@5.3-plain:oracle
 for_numeric@5.3-plain:oracle
 while_compound@5.3-plain:oracle
-
-# --- Multi-assignment does not round-trip on either version (both modes) ---
-# `x, y, a = y, x` decompiles with an explicit trailing nil and swap
-# ordering that recompiles to different bytecode.
-multi_assign@5.1-plain:oracle
-multi_assign@5.1-plain:pipeline
-multi_assign@5.3-plain:oracle
-multi_assign@5.3-plain:pipeline

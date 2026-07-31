@@ -12,17 +12,7 @@ public class Configuration {
    */
   public static final String VERBATIM_PROPERTY = "unluac.test.verbatim";
 
-  /**
-   * System property enabling the chain-based stripped-mode variable model
-   * (PLAN.md Phase 3c) while it is being brought up. Temporary: once the
-   * chain model is the default (Phase 3e), this switch is removed.
-   */
-  public static final String CHAINS_PROPERTY = "unluac.chains";
-
   public boolean rawstring = false;
-
-  /** Snapshot of {@link #CHAINS_PROPERTY} at construction time. */
-  public final boolean chains = Boolean.getBoolean(CHAINS_PROPERTY);
 
   /**
    * Snapshot of {@link #VERBATIM_PROPERTY} at construction time. When true,
