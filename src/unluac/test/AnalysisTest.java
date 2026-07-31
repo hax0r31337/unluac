@@ -3,10 +3,15 @@ package unluac.test;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 
+import java.util.ArrayList;
+import java.util.List;
+
 import unluac.Configuration;
 import unluac.decompile.Code;
 import unluac.decompile.analysis.BasicBlock;
 import unluac.decompile.analysis.ControlFlowGraph;
+import unluac.decompile.analysis.LifetimeAnalysis;
+import unluac.decompile.analysis.LifetimeAnalysis.Chain;
 import unluac.parse.BHeader;
 import unluac.parse.LFunction;
 
@@ -30,6 +35,14 @@ public class AnalysisTest {
     testLoadBoolSkip();
     testClosurePhantoms();
     testSetListPhantom();
+    testChainInlineTemp();
+    testChainMultiUseLocal();
+    testChainStatementGap();
+    testChainCrossBlock();
+    testChainMultiDefJoin();
+    testChainCapture();
+    testChainForLoop();
+    testChainTestSet();
     if(failures != 0) {
       System.out.println("FAILED: " + failures + " analysis test failure(s)");
       System.exit(1);
@@ -173,6 +186,163 @@ public class AnalysisTest {
     check(cfg.isPhantom(2), "closure: inline upvalue binding should be phantom");
     check(cfg.blocks.size() == 1, "closure: expected 1 block, got " + cfg.blocks.size());
     checkBlock(cfg, "closure", 0, 1, 3);
+  }
+
+  static List<Chain> chains(Func main, int register) {
+    LFunction f = parse(main);
+    Code code = new Code(f);
+    List<Chain> all = LifetimeAnalysis.analyze(f, code, new ControlFlowGraph(f, code));
+    List<Chain> result = new ArrayList<Chain>();
+    for(Chain chain : all) {
+      if(chain.register == register) result.add(chain);
+    }
+    return result;
+  }
+
+  static int count(List<Chain> chains, int kind) {
+    int n = 0;
+    for(Chain chain : chains) {
+      if(chain.kind == kind) n++;
+    }
+    return n;
+  }
+
+  static Chain firstOf(List<Chain> chains, int kind) {
+    for(Chain chain : chains) {
+      if(chain.kind == kind) return chain;
+    }
+    return null;
+  }
+
+  private static void testChainInlineTemp() {
+    // 1 LOADK s0; 2 LOADK s1; 3 ADD s2 s0 s1; 4 RETURN s2 2
+    Func f = new Func();
+    f.add(iABx(LOADK, 0, 0));
+    f.add(iABx(LOADK, 1, 0));
+    f.add(iABC(ADD, 2, 0, 1));
+    f.add(iABC(RETURN, 2, 2, 0));
+    for(int register = 0; register <= 2; register++) {
+      List<Chain> chains = chains(f, register);
+      check(chains.size() == 1 && chains.get(0).kind == Chain.TEMP,
+          "inline-temp: r" + register + " should be a single TEMP chain, got " + chains);
+    }
+  }
+
+  private static void testChainMultiUseLocal() {
+    // 1 NEWTABLE s0; 2 MOVE s1 s0; 3 MOVE s2 s0; 4 RETURN s1 3
+    Func f = new Func();
+    f.add(iABC(NEWTABLE, 0, 0, 0));
+    f.add(iABC(MOVE, 1, 0, 0));
+    f.add(iABC(MOVE, 2, 0, 0));
+    f.add(iABC(RETURN, 1, 3, 0));
+    List<Chain> r0 = chains(f, 0);
+    check(r0.size() == 1 && r0.get(0).kind == Chain.LOCAL,
+        "multi-use: r0 should be LOCAL (2 reads), got " + r0);
+    check(r0.get(0).begin == 1 && r0.get(0).end == 3,
+        "multi-use: r0 range should be [1..3], got " + r0);
+    check(chains(f, 1).get(0).kind == Chain.TEMP, "multi-use: r1 should be TEMP");
+    check(chains(f, 2).get(0).kind == Chain.TEMP, "multi-use: r2 should be TEMP");
+  }
+
+  private static void testChainStatementGap() {
+    // 1 LOADK s0; 2 GETGLOBAL s1; 3 CALL s1 (statement); 4 GETGLOBAL s1;
+    // 5 MOVE s2 s0; 6 CALL s1 B=2 C=1; 7 RETURN
+    Func f = new Func();
+    f.add(iABx(LOADK, 0, 0));
+    f.add(iABx(GETGLOBAL, 1, 0));
+    f.add(iABC(CALL, 1, 1, 1));
+    f.add(iABx(GETGLOBAL, 1, 0));
+    f.add(iABC(MOVE, 2, 0, 0));
+    f.add(iABC(CALL, 1, 2, 1));
+    f.add(iABC(RETURN, 0, 1, 0));
+    List<Chain> r0 = chains(f, 0);
+    check(r0.size() == 1 && r0.get(0).kind == Chain.LOCAL,
+        "gap: r0 crosses a call statement, should be LOCAL, got " + r0);
+    List<Chain> r1 = chains(f, 1);
+    check(r1.size() == 2 && count(r1, Chain.TEMP) == 2,
+        "gap: r1 should split into 2 TEMP chains, got " + r1);
+  }
+
+  private static void testChainCrossBlock() {
+    // 1 LOADK s0; 2 LOADK s1; 3 TEST s1; 4 JMP +1; 5 MOVE s2 s0 (branch); 6 RETURN
+    Func f = new Func();
+    f.add(iABx(LOADK, 0, 0));
+    f.add(iABx(LOADK, 1, 0));
+    f.add(iABC(TEST, 1, 0, 0));
+    f.add(iAsBx(JMP, 0, 1));
+    f.add(iABC(MOVE, 2, 0, 0));
+    f.add(iABC(RETURN, 0, 1, 0));
+    List<Chain> r0 = chains(f, 0);
+    check(r0.size() == 1 && r0.get(0).kind == Chain.LOCAL,
+        "cross-block: r0 used in another block, should be LOCAL, got " + r0);
+  }
+
+  private static void testChainMultiDefJoin() {
+    // 1 LOADK s0; 2 LOADK s1; 3 TEST s1; 4 JMP +1; 5 LOADK s0 (branch redefine);
+    // 6 MOVE s2 s0 (join use); 7 RETURN
+    Func f = new Func();
+    f.add(iABx(LOADK, 0, 0));
+    f.add(iABx(LOADK, 1, 0));
+    f.add(iABC(TEST, 1, 0, 0));
+    f.add(iAsBx(JMP, 0, 1));
+    f.add(iABx(LOADK, 0, 1));
+    f.add(iABC(MOVE, 2, 0, 0));
+    f.add(iABC(RETURN, 0, 1, 0));
+    List<Chain> r0 = chains(f, 0);
+    check(r0.size() == 1 && r0.get(0).kind == Chain.LOCAL && r0.get(0).defs.size() == 2,
+        "multi-def: r0 defs on both paths should merge into one LOCAL, got " + r0);
+    check(r0.get(0).begin == 1, "multi-def: r0 should begin at line 1, got " + r0);
+  }
+
+  private static void testChainCapture() {
+    // 1 LOADK s0; 2 CLOSURE s1 (captures s0); 3 MOVE binding (phantom); 4 RETURN
+    Func child = new Func();
+    child.numUpvalues = 1;
+    child.add(iABC(RETURN, 0, 1, 0));
+    Func f = new Func();
+    f.children.add(child);
+    f.add(iABx(LOADK, 0, 0));
+    f.add(iABx(CLOSURE, 1, 0));
+    f.add(iABC(MOVE, 0, 0, 0));
+    f.add(iABC(RETURN, 0, 1, 0));
+    List<Chain> r0 = chains(f, 0);
+    check(r0.size() == 1 && r0.get(0).kind == Chain.LOCAL && r0.get(0).captured,
+        "capture: r0 should be a captured LOCAL, got " + r0);
+  }
+
+  private static void testChainForLoop() {
+    // 1..3 LOADK s0..s2; 4 FORPREP (->6); 5 body LOADK s4; 6 FORLOOP (->5); 7 RETURN
+    Func f = new Func();
+    f.add(iABx(LOADK, 0, 0));
+    f.add(iABx(LOADK, 1, 0));
+    f.add(iABx(LOADK, 2, 0));
+    f.add(iAsBx(FORPREP, 0, 1));
+    f.add(iABx(LOADK, 4, 0));
+    f.add(iAsBx(FORLOOP, 0, -2));
+    f.add(iABC(RETURN, 0, 1, 0));
+    List<Chain> r0 = chains(f, 0);
+    Chain init = firstOf(r0, Chain.TEMP);
+    check(init != null && init.defs.get(0) == 1,
+        "for: init load should be an inlinable TEMP, got " + r0);
+    check(count(r0, Chain.LOOP) == 2, "for: r0 should have 2 LOOP chains (FORPREP+FORLOOP defs), got " + r0);
+    check(chains(f, 1).get(0).kind == Chain.TEMP, "for: limit load should be TEMP");
+    check(chains(f, 2).get(0).kind == Chain.TEMP, "for: step load should be TEMP");
+    check(count(chains(f, 3), Chain.LOOP) == 1, "for: explicit loop var should be LOOP");
+  }
+
+  private static void testChainTestSet() {
+    // 1 LOADK s0; 2 LOADK s1; 3 TESTSET s2 s0; 4 JMP +1; 5 MOVE s2 s1; 6 MOVE s3 s2; 7 RETURN s3 2
+    Func f = new Func();
+    f.add(iABx(LOADK, 0, 0));
+    f.add(iABx(LOADK, 1, 0));
+    f.add(iABC(TESTSET, 2, 0, 1));
+    f.add(iAsBx(JMP, 0, 1));
+    f.add(iABC(MOVE, 2, 1, 0));
+    f.add(iABC(MOVE, 3, 2, 0));
+    f.add(iABC(RETURN, 3, 2, 0));
+    List<Chain> r2 = chains(f, 2);
+    check(r2.size() == 1 && r2.get(0).kind == Chain.TEMP && r2.get(0).defs.size() == 2,
+        "testset: both arms should form one TEMP set-chain, got " + r2);
   }
 
   private static void testSetListPhantom() {

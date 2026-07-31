@@ -196,6 +196,54 @@ public class ControlFlowGraph {
     return blocks;
   }
 
+  private java.util.BitSet[] dominators;
+
+  /** Whether every path from the entry to {@code b} passes through {@code a}. */
+  public boolean dominates(BasicBlock a, BasicBlock b) {
+    if(dominators == null) {
+      computeDominators();
+    }
+    return dominators[b.index].get(a.index);
+  }
+
+  private void computeDominators() {
+    int count = blocks.size();
+    dominators = new java.util.BitSet[count];
+    java.util.BitSet all = new java.util.BitSet(count);
+    all.set(0, count);
+    for(int i = 0; i < count; i++) {
+      if(i == 0) {
+        dominators[0] = new java.util.BitSet(count);
+        dominators[0].set(0);
+      } else {
+        dominators[i] = (java.util.BitSet) all.clone();
+      }
+    }
+    boolean changed = true;
+    while(changed) {
+      changed = false;
+      for(BasicBlock block : blocks) {
+        if(block.index == 0) continue;
+        java.util.BitSet updated = null;
+        for(BasicBlock pred : block.predecessors) {
+          if(updated == null) {
+            updated = (java.util.BitSet) dominators[pred.index].clone();
+          } else {
+            updated.and(dominators[pred.index]);
+          }
+        }
+        if(updated == null) {
+          updated = new java.util.BitSet(count); // unreachable block
+        }
+        updated.set(block.index);
+        if(!updated.equals(dominators[block.index])) {
+          dominators[block.index] = updated;
+          changed = true;
+        }
+      }
+    }
+  }
+
   /** The last non-phantom line of the block, or begin - 1 if none. */
   private int lastReal(BasicBlock block) {
     int line = block.end;
