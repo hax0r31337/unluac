@@ -27,20 +27,10 @@ public class Registers {
    * {@link #isAssignable}.
    */
   private final boolean[][] loopActive;
-  /**
-   * Per (register, line) flag marking lines before a reused register's local
-   * lifetime begins -- where it still holds a positional temporary (a table
-   * constructor element, a call operand) that must inline rather than reference
-   * the not-yet-live local declared in this register. See {@link #isLocal} and
-   * {@link Declaration#declareLine}.
-   */
-  private final boolean[][] preLocal;
-
   public Registers(int registers, int length, Declaration[] declList, Function f) {
     this.registers = registers;
     this.length = length;
     decls = new Declaration[registers][length + 1];
-    preLocal = new boolean[registers][length + 1];
     for(int i = 0; i < declList.length; i++) {
       Declaration decl = declList[i];
       int register;
@@ -55,13 +45,6 @@ public class Registers {
       }
       for(int line = decl.begin; line <= decl.end; line++) {
         decls[register][line] = decl;
-      }
-      // A declaration whose local lifetime starts after its begin line (a
-      // register reused: a positional temporary -- table element, call operand --
-      // before it becomes a named local) is masked over the temporary prefix so
-      // those uses inline instead of referencing the not-yet-live local.
-      for(int line = decl.begin; line < decl.declareLine; line++) {
-        preLocal[register][line] = true;
       }
     }
     values = new Expression[registers][length + 1];
@@ -87,7 +70,7 @@ public class Registers {
   
   public boolean isLocal(int register, int line) {
     if(register < 0) return false;
-    return decls[register][line] != null && !preLocal[register][line];
+    return decls[register][line] != null;
   }
   
   public boolean isNewLocal(int register, int line) {
@@ -157,10 +140,6 @@ public class Registers {
   }
   
   public void setInternalLoopVariable(int register, int begin, int end) {
-    // The register genuinely holds a loop control value across the loop; never
-    // treat it as a still-temporary pre-local here (clears any VariableFinder
-    // declareLine mask that would otherwise hide it from getTarget/getValue).
-    clearPreLocal(register, begin, end);
     Declaration decl = getDeclaration(register, begin);
     if(decl == null) {
       int last = (begin <= end) ? end - 1 : end;
@@ -185,9 +164,6 @@ public class Registers {
   }
 
   public void setExplicitLoopVariable(int register, int begin, int end) {
-    // The explicit loop variable is live across the loop; ensure it is not
-    // masked as a pre-local temporary (TForBlock/ForBlock call getTarget on it).
-    clearPreLocal(register, begin, end);
     Declaration decl = getDeclaration(register, begin);
     if(decl == null) {
       decl = new Declaration("_FORV_" + register + "_", begin, end);
@@ -205,14 +181,6 @@ public class Registers {
     int to = Math.min(length, end);
     for(int line = from; line <= to; line++) {
       loopActive[register][line] = true;
-    }
-  }
-
-  private void clearPreLocal(int register, int begin, int end) {
-    int from = Math.max(0, Math.min(begin, end));
-    int to = Math.min(length, Math.max(begin, end));
-    for(int line = from; line <= to; line++) {
-      preLocal[register][line] = false;
     }
   }
 

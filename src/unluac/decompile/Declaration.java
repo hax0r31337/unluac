@@ -16,16 +16,6 @@ public class Declaration {
   public int register;
 
   /**
-   * The line at which this declaration's local lifetime actually begins. Equal
-   * to {@link #begin} for an ordinary local, but greater when the register is
-   * reused: it holds a positional temporary (a table constructor element, a call
-   * operand) over {@code [begin, declareLine)} before becoming this named local.
-   * {@link Registers} masks that prefix so the temporary uses inline. Set by
-   * {@link VariableFinder}; defaults to {@code begin}.
-   */
-  public int declareLine;
-
-  /**
    * Whether {@link #register} was assigned by analysis and must be honored,
    * rather than recomputed by {@link Registers}' first-free-slot scan. Set for
    * chain-derived declarations, whose tight scopes would otherwise land in the
@@ -64,14 +54,12 @@ public class Declaration {
     this.name = local.toString();
     this.begin = local.start;
     this.end = local.end;
-    this.declareLine = local.start;
   }
 
   public Declaration(String name, int begin, int end) {
     this.name = name;
     this.begin = begin;
     this.end = end;
-    this.declareLine = begin;
   }
   
 }
