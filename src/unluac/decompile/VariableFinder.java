@@ -1,8 +1,13 @@
 package unluac.decompile;
 
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
 import java.util.List;
 
+import unluac.decompile.analysis.ControlFlowGraph;
+import unluac.decompile.analysis.LifetimeAnalysis;
+import unluac.decompile.analysis.LifetimeAnalysis.Chain;
 import unluac.parse.LFunction;
 import unluac.parse.LUpvalue;
 
@@ -63,6 +68,9 @@ public class VariableFinder {
   }
   
   public static Declaration[] process(Decompiler d, int args, int registers) {
+    if(d.getConfiguration().chains) {
+      return processChains(d, args, registers);
+    }
     Code code = d.code;
     RegisterStates states = new RegisterStates(registers, code.length());
     boolean[] skip = new boolean[code.length()];
@@ -283,6 +291,58 @@ public class VariableFinder {
     return declList.toArray(new Declaration[declList.size()]);
   }
   
+  /**
+   * Chain-based variable model (PLAN.md Phase 3): declarations are derived
+   * from def-use chains with tight scopes instead of whole-function guesses.
+   * Parameters keep whole-function declarations; each LOCAL chain becomes a
+   * declaration at its first definition line; TEMP and LOOP chains emit
+   * nothing (the inline machinery resp. the for-block machinery own them).
+   */
+  private static Declaration[] processChains(Decompiler d, int args, int registers) {
+    Code code = d.code;
+    LFunction function = d.function;
+    ControlFlowGraph cfg = new ControlFlowGraph(function, code);
+    List<Chain> chains = LifetimeAnalysis.analyze(function, code, cfg);
+    int scopeEnd = code.length() + d.getVersion().getOuterBlockScopeAdjustment();
+    int argRegister = (d.getVersion().usesImplicitArgRegister() && (function.vararg & 1) != 0) ? 1 : 0;
+    int paramCount = args + argRegister;
+    // Names use a counter local to this function, not the shared static one:
+    // the text must be identical every time this same function is decompiled
+    // (the round-trip fixpoint check compares decompile output byte-for-byte),
+    // and Lua scoping is per-function so cross-function uniqueness is moot.
+    int seq = 0;
+    List<Declaration> declList = new ArrayList<Declaration>();
+    for(int register = 0; register < paramCount && register < registers; register++) {
+      String id = register < args ? "A" : "L";
+      Declaration decl = new Declaration(id + register + "_" + seq++, 0, scopeEnd);
+      decl.register = register;
+      decl.registerFixed = true;
+      declList.add(decl);
+    }
+    List<Chain> locals = new ArrayList<Chain>();
+    for(Chain chain : chains) {
+      if(chain.kind == Chain.LOCAL && chain.register >= paramCount) {
+        locals.add(chain);
+      }
+    }
+    Collections.sort(locals, new Comparator<Chain>() {
+      @Override
+      public int compare(Chain a, Chain b) {
+        if(a.begin != b.begin) return a.begin - b.begin;
+        return a.register - b.register;
+      }
+    });
+    for(Chain chain : locals) {
+      Declaration decl = new Declaration("L" + chain.register + "_" + seq++, chain.begin,
+          chain.begin == 0 ? scopeEnd : chain.end);
+      decl.register = chain.register;
+      decl.registerFixed = true;
+      decl.activityLimit = chain.begin == 0 ? -1 : chain.activityLimit;
+      declList.add(decl);
+    }
+    return declList.toArray(new Declaration[declList.size()]);
+  }
+
   /**
    * Identifies registers that must remain inlined temporaries even in
    * dead-variable mode, because turning them into named locals would break

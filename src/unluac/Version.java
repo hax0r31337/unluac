@@ -25,6 +25,16 @@ public abstract class Version {
   
   public abstract int getOuterBlockScopeAdjustment();
 
+  /**
+   * Whether a vararg function reserves a stack slot for the implicit {@code arg}
+   * table (the Lua 5.0/5.1 {@code HASARG} convention, encoded as bit 0 of the
+   * function's vararg flags). Lua 5.2+ dropped the {@code arg} table, so the
+   * same bit is just an is-vararg marker and reserves no register.
+   */
+  public boolean usesImplicitArgRegister() {
+    return versionNumber <= 0x51;
+  }
+
   public abstract boolean usesOldLoadNilEncoding();
   
   public abstract boolean usesInlineUpvalueDeclarations();

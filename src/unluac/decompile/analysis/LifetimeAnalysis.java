@@ -116,8 +116,9 @@ public class LifetimeAnalysis {
     this.f = new Function(function);
     this.length = code.length();
     this.registers = function.maximumStackSize;
-    this.paramCount = function.numParams + (function.vararg & 1);
     Version version = function.header.version;
+    this.paramCount = function.numParams
+        + ((version.usesImplicitArgRegister() && (function.vararg & 1) != 0) ? 1 : 0);
     this.tforTarget = version.getTForTarget();
     this.oldLoadNil = version.usesOldLoadNilEncoding();
     this.defRegs = new int[length + 1][];

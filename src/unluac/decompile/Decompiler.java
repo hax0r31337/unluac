@@ -1124,6 +1124,31 @@ public class Decompiler {
         } while(!conditions.isEmpty());
       }
     }
+    // Chain-derived locals (Phase 3) carry a tight [begin, end] from
+    // def-use analysis, computed before blocks existed. Snap each such scope
+    // out to the innermost existing block that already covers the whole live
+    // range, so a function-wide or block-wide local reuses that block instead
+    // of forcing a spurious do..end. The extension is capped at the decl's
+    // activityLimit (the line before the register's next chain), so two
+    // variables sharing one register never overlap; when no block fits within
+    // that cap the decl keeps its tight scope and a do..end is emitted below.
+    for(Declaration decl : declList) {
+      if(decl.activityLimit >= 0 && !decl.forLoop && !decl.forLoopExplicit && decl.begin > 0) {
+        int bestScopeEnd = -1;
+        for(Block block : blocks) {
+          if(!block.contains(decl.begin)) continue;
+          int se = block.scopeEnd();
+          if(se >= decl.end && se <= decl.activityLimit) {
+            if(bestScopeEnd < 0 || se < bestScopeEnd) {
+              bestScopeEnd = se;
+            }
+          }
+        }
+        if(bestScopeEnd >= 0) {
+          decl.end = bestScopeEnd;
+        }
+      }
+    }
     //Find variables whose scope isn't controlled by existing blocks:
     for(Declaration decl : declList) {
       if(!decl.forLoop && !decl.forLoopExplicit) {

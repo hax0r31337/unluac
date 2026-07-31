@@ -6,7 +6,13 @@ public class Declaration {
 
   public final String name;
   public final int begin;
-  public final int end;
+  /**
+   * Last line of this declaration's scope. Ordinarily fixed at construction,
+   * but chain-derived stripped-mode locals (PLAN.md Phase 3) have their tight
+   * def-use end snapped out to an enclosing block scope once blocks are known
+   * (see {@link Decompiler}); hence non-final.
+   */
+  public int end;
   public int register;
 
   /**
@@ -18,6 +24,21 @@ public class Declaration {
    * {@link VariableFinder}; defaults to {@code begin}.
    */
   public int declareLine;
+
+  /**
+   * Whether {@link #register} was assigned by analysis and must be honored,
+   * rather than recomputed by {@link Registers}' first-free-slot scan. Set for
+   * chain-derived declarations, whose tight scopes would otherwise land in the
+   * wrong slot.
+   */
+  public boolean registerFixed = false;
+
+  /**
+   * The furthest line {@link #end} may be extended to without colliding with
+   * the register's next chain (see LifetimeAnalysis); -1 when not applicable.
+   * Used to snap chain-derived scopes to enclosing block scope ends.
+   */
+  public int activityLimit = -1;
   
   /**
    * Whether some closure in this function captures this variable as an
