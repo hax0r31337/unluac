@@ -55,6 +55,7 @@ tasks.register('roundtrip', JavaExec) {
     group = 'verification'
     classpath = sourceSets.main.runtimeClasspath
     mainClass = 'unluac.test.RoundTrip'
+    systemProperties(System.properties.findAll { it.key.toString().startsWith('unluac.') })
     workingDir = projectDir
     outputs.upToDateWhen { false }
 }
@@ -66,6 +67,7 @@ tasks.register('analysisTest', JavaExec) {
     group = 'verification'
     classpath = sourceSets.main.runtimeClasspath
     mainClass = 'unluac.test.AnalysisTest'
+    systemProperties(System.properties.findAll { it.key.toString().startsWith('unluac.') })
     workingDir = projectDir
     outputs.upToDateWhen { false }
 }
@@ -77,6 +79,7 @@ tasks.register('roundtripExternal', JavaExec) {
     group = 'verification'
     classpath = sourceSets.main.runtimeClasspath
     mainClass = 'unluac.test.ExternalRoundTrip'
+    systemProperties(System.properties.findAll { it.key.toString().startsWith('unluac.') })
     workingDir = projectDir
     onlyIf { project.hasProperty('corpus') }
     args = project.hasProperty('corpus') ? [project.property('corpus').toString()] : []
