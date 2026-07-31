@@ -210,19 +210,20 @@ public class RoundTrip {
   }
 
   private static Configuration verbatimConfig() {
-    Configuration config = new Configuration();
-    config.deadVariables = false;
-    config.eliminateAssignments = false;
-    return config;
+    // Verbatim mode is test-only and deliberately unreachable from the CLI;
+    // Configuration snapshots the system property at construction time.
+    System.setProperty(Configuration.VERBATIM_PROPERTY, "true");
+    try {
+      return new Configuration();
+    } finally {
+      System.clearProperty(Configuration.VERBATIM_PROPERTY);
+    }
   }
 
   private static Configuration pipelineConfig() {
-    // The intended always-on pipeline (see the product decision in PLAN.md):
-    // expansion names every step, elimination folds trivial defs back.
-    Configuration config = new Configuration();
-    config.deadVariables = true;
-    config.eliminateAssignments = true;
-    return config;
+    // The always-on pipeline (expansion names every step, elimination folds
+    // trivial defs back) is the default configuration.
+    return new Configuration();
   }
 
   private static String describe(Throwable e) {

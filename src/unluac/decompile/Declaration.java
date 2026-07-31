@@ -20,6 +20,16 @@ public class Declaration {
   public int declareLine;
   
   /**
+   * Whether some closure in this function captures this variable as an
+   * upvalue. A captured variable is observed by reference: any function call
+   * may read or write it through the closure, and the closure may outlive the
+   * function entirely. The Optimizer must never fold or delete its
+   * definitions. Set by {@link Decompiler} once register assignments are
+   * known.
+   */
+  public boolean captured = false;
+
+  /**
    * Whether this is an invisible for-loop book-keeping variable.
    */
   public boolean forLoop = false;

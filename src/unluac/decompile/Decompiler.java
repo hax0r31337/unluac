@@ -57,6 +57,7 @@ import unluac.decompile.target.UpvalueTarget;
 import unluac.decompile.target.VariableTarget;
 import unluac.parse.LBoolean;
 import unluac.parse.LFunction;
+import unluac.parse.LUpvalue;
 import unluac.util.Stack;
 
 public class Decompiler {
@@ -86,6 +87,9 @@ public class Decompiler {
     registers = function.maximumStackSize;
     length = function.code.length;
     code = new Code(function);
+    if(function.header.version.usesInlineUpvalueDeclarations()) {
+      fillInlineUpvalues();
+    }
     if(function.stripped) {
       declList = VariableFinder.process(this, function.numParams, function.maximumStackSize);
     } else if(function.locals.length >= function.numParams) {
@@ -107,6 +111,57 @@ public class Decompiler {
     forTarget = function.header.version.getForTarget();
   }
   
+  /**
+   * Lua 5.0/5.1 encode a closure's upvalue bindings as MOVE/GETUPVAL
+   * pseudo-instructions following the CLOSURE, and leave the parsed
+   * {@link LUpvalue} list empty. Decode them onto the child function's
+   * upvalues so {@code instack}/{@code idx} are meaningful in every version
+   * (capture analysis and {@link ClosureExpression#isUpvalueOf} rely on them).
+   */
+  private void fillInlineUpvalues() {
+    // Note: runs from the constructor before the `functions` field is set.
+    for(int line = 1; line <= length; line++) {
+      if(code.op(line) == Op.CLOSURE) {
+        LFunction f = function.functions[code.Bx(line)];
+        for(int i = 0; i < f.numUpvalues && i < f.upvalues.length; i++) {
+          int uline = line + 1 + i;
+          if(uline > length) break;
+          LUpvalue upvalue = f.upvalues[i];
+          if(code.op(uline) == Op.MOVE) {
+            upvalue.instack = true;
+            upvalue.idx = code.B(uline);
+          } else if(code.op(uline) == Op.GETUPVAL) {
+            upvalue.instack = false;
+            upvalue.idx = code.B(uline);
+          }
+        }
+      }
+    }
+  }
+
+  /**
+   * Marks every declaration whose register is captured as an upvalue by some
+   * closure in this function. Matching by register alone over-approximates
+   * (scoped siblings in a reused register are all marked), which only costs
+   * missed folds, never a miscompile.
+   */
+  private void markCapturedDeclarations() {
+    for(int line = 1; line <= length; line++) {
+      if(code.op(line) == Op.CLOSURE) {
+        LFunction f = functions[code.Bx(line)];
+        for(LUpvalue upvalue : f.upvalues) {
+          if(upvalue.instack) {
+            for(Declaration decl : declList) {
+              if(decl.register == upvalue.idx) {
+                decl.captured = true;
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
   public Configuration getConfiguration() {
     return function.header.config;
   }
@@ -120,11 +175,12 @@ public class Decompiler {
   
   public void decompile() {
     r = new Registers(registers, length, declList, f);
+    markCapturedDeclarations();
     findReverseTargets();
     handleBranches(true);
     outer = handleBranches(false);
     processSequence(1, length);
-    if(getConfiguration().eliminateAssignments) {
+    if(!getConfiguration().verbatim) {
       Optimizer.optimize(outer);
     }
   }

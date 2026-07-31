@@ -186,8 +186,11 @@ public class VariableFinder {
         }
       }
     }
-    boolean deadVariables = d.getConfiguration().deadVariables;
-    boolean[] unpromotable = deadVariables ? findUnpromotable(code, registers) : null;
+    // Dead-variable expansion: single-use temporaries in stripped functions are
+    // materialized as named locals instead of being inlined; the Optimizer then
+    // folds the trivial ones back. Always on outside the test-only verbatim mode.
+    boolean expandTemporaries = !d.getConfiguration().verbatim;
+    boolean[] unpromotable = expandTemporaries ? findUnpromotable(code, registers) : null;
     // For each register, the line at which it holds a table-constructor element
     // -- a positional temporary consumed by SETLIST -- and how many distinct
     // table constructors it feeds. When such a register is afterwards reused as
@@ -250,13 +253,12 @@ public class VariableFinder {
           local = true;
         }
       }
-      if(!local && deadVariables && written > 0 && read >= 1 && !unpromotable[register]) {
+      if(!local && expandTemporaries && written > 0 && read >= 1 && !unpromotable[register]) {
         // A register that is written and then read exactly once would normally
-        // be inlined into the single expression that consumes it. When
-        // dead-variable output is requested, promote it to a named local
-        // instead -- as long as it isn't bound by multi-value contiguity
-        // (call/concat/setlist/vararg operands) -- so the computation becomes
-        // its own readable assignment statement.
+        // be inlined into the single expression that consumes it. Promote it to
+        // a named local instead -- as long as it isn't bound by multi-value
+        // contiguity (call/concat/setlist/vararg operands) -- so the
+        // computation becomes its own readable assignment statement.
         local = true;
       }
       if(local) {

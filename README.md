@@ -4,71 +4,42 @@
 - tests: `./gradlew roundtrip` compiles `test/lua/` with the system
   `luac5.1`/`luac5.3`, decompiles, and verifies the round-trip
   (known failures are tracked in `test/expected-fail.txt`)
-- **Aggressive assignment elimination (on by default)**: a post-decompilation
-  peephole pass that folds throwaway temporaries back into the statement that
-  consumes them, the way a modern decompiler does. The Lua compiler constantly
-  loads a global/field into a register only to immediately call or index it,
-  reusing the same register over and over; unluac's whole-function register
-  model turns each load into its own noisy assignment. This pass cleans that up:
+- **Readable pipeline (always on, no flags)**: two composed transforms run on
+  every decompilation. First, *dead-variable expansion* (stripped functions
+  only) names every intermediate step as a local instead of inlining it into
+  one dense expression. Then *assignment elimination* — a post-decompilation
+  peephole pass — folds the trivial steps back: a definition `L = value` is
+  folded into its consumer only when `L` is read exactly once, `L` is provably
+  dead afterwards, and moving `value` reorders no side effect. The fixpoint of
+  the composition is the intended output: pure load/arithmetic chains collapse,
+  while calls and multi-use values stay as named statements.
+
+  Real corpus example (`test/lua/nested_calls.lua`, compiled stripped with
+  luac5.1):
 
   ```lua
-  -- before (verbatim register-by-register output)
-  L1 = read_u32
-  L2 = buffer
-  L3 = i * 4
-  L2 = L2 + L3
-  L1 = L1(L2) & 0xFFFFFFFF
-  L4 = write_u32
-  L5 = handle
-  L4(L5, value)
-  L4 = string.gsub
-  L5 = name
-  L4 = L4(L5, "\\", "/")
+  -- original source
+  local name = tostring(subject)
+  print(string.format("%s: %d/%d", name, tally(name), limit(name)))
+  local msg = string.rep(string.sub(name, 1, 3), count(name))
+  handle(wrap(msg), unwrap(msg, find(msg, "x")))
+  return msg
 
-  -- after (default)
-  L2 = buffer + i * 4
-  L1 = read_u32(L2) & 0xFFFFFFFF
-  write_u32(handle, value)
-  L4 = string.gsub(name, "\\", "/")
+  -- decompiled (default pipeline)
+  local L0_0, L1_1
+  L0_0 = tostring(subject)
+  print(string.format("%s: %d/%d", L0_0, tally(L0_0), limit(L0_0)))
+  L1_1 = string.rep(string.sub(L0_0, 1, 3), count(L0_0))
+  handle(wrap(L1_1), unwrap(L1_1, find(L1_1, "x")))
+  return L1_1
   ```
 
-  The transform is conservative and behaviour-preserving. A definition
-  `L = value` is folded into the statement that consumes it only when `L` is read
-  exactly once, `L` is provably dead afterwards, and moving `value` to the read
-  reorders no side effect — either the read is at the first-evaluated (head)
-  position of the very next statement, or `value` is pure and every statement
-  skipped over is a side-effect-free local assignment that doesn't clobber what
-  `value` reads (and nothing before the read performs a call). So it never moves
-  a value across a function call, method-call sugar (`obj:m()`) is preserved, and
-  meaningful results read more than once stay as readable named locals. Verified
-  against a 900+ file real-world corpus on Lua 5.1/5.3 with zero recompile or
-  runtime regressions versus the verbatim output, including adversarial
-  evaluation-order cases. Disable it with `--no-eliminate`.
-
-  ```
-  java -jar unluac.jar --no-eliminate input.luac
-  ```
-
-- `--dead-variables` (alias `--readable`): break dense, deeply-nested
-  expressions in stripped functions into a sequence of simple, named
-  local-variable assignments ("dead" temporaries), trading compactness for
-  readability. Off by default; only affects stripped bytecode.
-
-  ```
-  java -jar unluac.jar --dead-variables input.luac
-  ```
-
-  Example (stripped) — default vs `--dead-variables`:
-
-  ```lua
-  -- default
-  return n + t.y - u.z
-
-  -- --dead-variables
-  L2_4 = t.x
-  L3_5 = t.y
-  L3_5 = L2_4 + L3_5
-  L4_6 = u.z
-  L3_5 = L3_5 - L4_6
-  return L3_5
-  ```
+  The elimination is conservative and behaviour-preserving: it never moves a
+  value across a function call, never folds a definition of a variable that a
+  closure captures (the closure observes it by reference), preserves
+  method-call sugar (`obj:m()`), and keeps values read more than once as named
+  locals. A definition whose only consumer is the function's final `return`
+  also folds (end of function proves the register dead). There are no CLI
+  toggles for any of this; the only way to get verbatim register-by-register
+  output is the test-only oracle switch used by the round-trip harness (see
+  `unluac.Configuration.VERBATIM_PROPERTY`).

@@ -25,10 +25,6 @@ public class Main {
         // option
         if(arg.equals("--rawstring")) {
           config.rawstring = true;
-        } else if(arg.equals("--dead-variables") || arg.equals("--readable")) {
-          config.deadVariables = true;
-        } else if(arg.equals("--no-eliminate") || arg.equals("--no-eliminate-assignments")) {
-          config.eliminateAssignments = false;
         } else {
           error("unrecognized option: " + arg, true);
         }

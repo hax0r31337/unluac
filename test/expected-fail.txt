@@ -50,6 +50,21 @@ while_compound@5.1-stripped:pipeline
 while_compound@5.3-stripped:oracle
 while_compound@5.3-stripped:pipeline
 
+# --- Phase 1 corpus additions (recorded 2026-07-31) ---
+# The Phase 1 semantics themselves hold (captured definitions survive, returns
+# fold), but stripped mode still hits the pre-Phase-3 issues: unused
+# register declarations at function top recompile to LOADNIL and break the
+# fixpoint, and closure scoping breaks the oracle (same class as
+# closure_capture above).
+closure_folds@5.1-stripped:oracle
+closure_folds@5.1-stripped:pipeline
+closure_folds@5.3-stripped:oracle
+closure_folds@5.3-stripped:pipeline
+return_fold@5.1-stripped:oracle
+return_fold@5.1-stripped:pipeline
+return_fold@5.3-stripped:oracle
+return_fold@5.3-stripped:pipeline
+
 # --- Lua 5.3 plain-mode defects (found by this harness 2026-07-31) ---
 # `if cond then break end` inside loops loses the break (for_numeric,
 # for_generic, while_compound) or gains a spurious one (closure_capture),

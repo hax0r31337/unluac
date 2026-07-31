@@ -54,10 +54,7 @@ public class ExternalRoundTrip {
       String recompiled = WORK_DIR + "/out.luac";
       String reason = null;
       try {
-        Configuration config = new Configuration();
-        config.deadVariables = true;
-        config.eliminateAssignments = true;
-        Main.decompile(file.getPath(), decompiled, config);
+        Main.decompile(file.getPath(), decompiled, new Configuration());
       } catch(Throwable e) {
         reason = "decompile threw " + e;
       }

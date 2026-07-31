@@ -2,31 +2,23 @@ package unluac;
 
 public class Configuration {
 
+  /**
+   * System property enabling the test-only verbatim mode. Deliberately not a
+   * CLI flag: the readable pipeline (dead-variable expansion + assignment
+   * elimination) is always on for users; verbatim output exists solely as the
+   * correctness oracle for the round-trip harness ({@code unluac.test.RoundTrip}),
+   * where bytecode equality of a decompile/recompile cycle only holds with the
+   * transforms off.
+   */
+  public static final String VERBATIM_PROPERTY = "unluac.test.verbatim";
+
   public boolean rawstring = false;
 
   /**
-   * When set, single-use temporary registers in stripped functions are
-   * materialized as named local variables (a "dead" variable assignment)
-   * instead of being inlined into the expression that consumes them.
-   *
-   * This trades compactness for readability: deeply nested compound
-   * expressions are broken up into a sequence of simple, named steps.
+   * Snapshot of {@link #VERBATIM_PROPERTY} at construction time. When true,
+   * both dead-variable expansion and assignment elimination are skipped and
+   * output mirrors the bytecode register-for-register.
    */
-  public boolean deadVariables = false;
-
-  /**
-   * When set (the default), a post-decompilation peephole pass folds throwaway
-   * temporaries back into the statement that consumes them, the way a modern
-   * decompiler does. This removes the noise of a register being loaded with a
-   * global/field only to be immediately called or indexed, e.g. turning
-   *
-   *   L = SaveU32ToPoint
-   *   L(point, value)
-   *
-   * into {@code SaveU32ToPoint(point, value)}. The transform is conservative and
-   * behaviour-preserving (see {@link unluac.decompile.Optimizer}); disable it
-   * with {@code --no-eliminate} to get the verbatim register-by-register output.
-   */
-  public boolean eliminateAssignments = true;
+  public final boolean verbatim = Boolean.getBoolean(VERBATIM_PROPERTY);
 
 }

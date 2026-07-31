@@ -64,32 +64,45 @@ public class Optimizer {
 
   private Optimizer() {}
 
-  public static void optimize(Block block) {
+  /** Entry point; {@code body} is the function's outermost block. */
+  public static void optimize(Block body) {
+    optimize(body, true);
+  }
+
+  private static void optimize(Block block, boolean functionBody) {
     List<Statement> stmts = block.getStatements();
     if(stmts == null) return;
     // Post-order: optimize nested blocks first, then this list.
     for(Statement s : stmts) {
       if(s instanceof Block) {
-        optimize((Block) s);
+        optimize((Block) s, false);
       }
     }
-    eliminate(stmts);
+    eliminate(stmts, functionBody);
   }
 
-  private static void eliminate(List<Statement> stmts) {
+  private static void eliminate(List<Statement> stmts, boolean functionBody) {
+    // Iterate to a fixpoint. After a successful fold at i, resume at i - 1:
+    // the usual enablement is the previous definition becoming foldable into
+    // the statement the fold just rewrote. A fold can also unblock an earlier
+    // definition much further back (by removing a later read its deadness scan
+    // saw); the outer loop's final clean pass catches those.
     boolean changed = true;
     while(changed) {
       changed = false;
-      for(int i = 0; i + 1 < stmts.size(); i++) {
-        if(tryFold(stmts, i)) {
+      int i = 0;
+      while(i + 1 < stmts.size()) {
+        if(tryFold(stmts, i, functionBody)) {
           changed = true;
-          break;
+          i = Math.max(0, i - 1);
+        } else {
+          i++;
         }
       }
     }
   }
 
-  private static boolean tryFold(List<Statement> stmts, int i) {
+  private static boolean tryFold(List<Statement> stmts, int i, boolean functionBody) {
     Statement defStmt = stmts.get(i);
     if(!(defStmt instanceof Assignment)) return false;
     Assignment def = (Assignment) defStmt;
@@ -101,6 +114,12 @@ public class Optimizer {
     Declaration d = ((VariableTarget) target).decl;
     // For-loop bookkeeping variables are printed specially; never touch them.
     if(d.forLoop || d.forLoopExplicit) return false;
+    // A variable captured as an upvalue is observed by reference: any call may
+    // read it through a closure created *anywhere* in the function (even
+    // before this definition), and a capturing closure may outlive the
+    // function. Neither the single-use test nor the deadness scan below can
+    // see those observers, so captured definitions are never folded.
+    if(d.captured) return false;
     Expression value = def.getFirstValue();
 
     // Walk forward over inert intervening statements to the consumer of d.
@@ -120,7 +139,7 @@ public class Optimizer {
       if(!use.pureLeftContext(d)) return false;
     }
 
-    if(!killed(stmts, j, d, use)) return false;
+    if(!killed(stmts, j, d, use, functionBody)) return false;
 
     use.replaceLocalUse(d, value);
     stmts.remove(i);
@@ -150,9 +169,13 @@ public class Optimizer {
   /**
    * Whether d carries no live value past the consumer, so its definition may be
    * dropped: the consumer overwrites d, or the first later statement to touch d
-   * is a clean overwrite (with no read of d, and nothing opaque, in between).
+   * is a clean overwrite (with no read of d, and nothing opaque, in between),
+   * or -- in the function's outermost statement list only -- no later statement
+   * touches d at all, so the function exits with d dead. In a nested block,
+   * running off the end of the list proves nothing: statements after the block
+   * may still read d.
    */
-  private static boolean killed(List<Statement> stmts, int useIndex, Declaration d, Statement use) {
+  private static boolean killed(List<Statement> stmts, int useIndex, Declaration d, Statement use, boolean functionBody) {
     if(use.assignsTarget(d)) return true;
     for(int k = useIndex + 1; k < stmts.size(); k++) {
       Statement s = stmts.get(k);
@@ -161,7 +184,7 @@ public class Optimizer {
       // reaching here means d's old value might still be observed -> not dead.
       if(s.localReadCount(d) != 0) return false;
     }
-    return false;
+    return functionBody;
   }
 
   private static boolean isCleanOverwrite(Statement s, Declaration d) {

@@ -38,11 +38,9 @@ public class ClosureExpression extends Expression {
   
   @Override
   public boolean isUpvalueOf(int register) {
-    /*
-    if(function.header.version == 0x51) {
-      return false; //TODO:
-    }
-    */
+    // instack/idx are populated for every version: 5.2+ from the bytecode
+    // file, 5.0/5.1 decoded from the inline MOVE/GETUPVAL declarations by
+    // Decompiler.fillInlineUpvalues.
     for(int i = 0; i < function.upvalues.length; i++) {
       LUpvalue upvalue = function.upvalues[i];
       if(upvalue.instack && upvalue.idx == register) {
@@ -55,6 +53,19 @@ public class ClosureExpression extends Expression {
   @Override
   public int closureUpvalueLine() {
     return upvalueLine;
+  }
+
+  /**
+   * A closure that captures {@code decl} observes it by reference for as long
+   * as the closure lives. Report an opaque "many" read count so the
+   * Optimizer's single-use test always fails and its deadness scan treats any
+   * statement containing this closure as a read of the captured variable.
+   * (Matching by register over-approximates; see Decompiler's capture
+   * marking.)
+   */
+  @Override
+  public int localReadCount(Declaration decl) {
+    return isUpvalueOf(decl.register) ? 2 : 0;
   }
   
   @Override
