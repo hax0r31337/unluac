@@ -91,6 +91,7 @@ public class Constant {
         int newlines = 0;
         int unprintable = 0;
         boolean rawstring = d.getConfiguration().rawstring;
+        boolean escapeUnicode = d.getConfiguration().escapeUnicode;
         for(int i = 0; i < string.length(); i++) {
           char c = string.charAt(i);
           if(c == '\n') {
@@ -152,6 +153,12 @@ public class Constant {
                 out.print("\\t");
               } else if(c == 11) {
                 out.print("\\v");
+              } else if(!escapeUnicode && !rawstring && utf8Length(string, i) > 0) {
+                // A well-formed UTF-8 sequence: emit the character itself so
+                // that CJK and other non-ASCII text stays readable.
+                int n = utf8Length(string, i);
+                out.print(utf8Decode(string, i, n));
+                i += n - 1;
               } else if(!rawstring || c <= 127) {
                 String dec = Integer.toString(c);
                 int len = dec.length();
@@ -179,6 +186,55 @@ public class Constant {
     }
   }
   
+  /**
+   * Length in bytes of the well-formed UTF-8 sequence starting at {@code i}, or
+   * 0 if there is none. A Lua string is a byte string, held here one byte per
+   * char, so this walks raw bytes rather than Java characters.
+   *
+   * <p>Validation is strict: continuation bytes must be 10xxxxxx, and the
+   * ranges that would admit overlong encodings, UTF-16 surrogates or code
+   * points above U+10FFFF are rejected. Anything that fails falls back to the
+   * caller's decimal escaping, so a binary string can never be silently
+   * mangled into text.
+   */
+  private static int utf8Length(String s, int i) {
+    int b0 = s.charAt(i) & 0xFF;
+    int n;
+    if(b0 >= 0xC2 && b0 <= 0xDF) {
+      n = 2;
+    } else if(b0 >= 0xE0 && b0 <= 0xEF) {
+      n = 3;
+    } else if(b0 >= 0xF0 && b0 <= 0xF4) {
+      n = 4;
+    } else {
+      return 0; // ASCII, a stray continuation byte, or 0xC0/0xC1/0xF5..0xFF
+    }
+    if(i + n > s.length()) return 0;
+    for(int k = 1; k < n; k++) {
+      int b = s.charAt(i + k) & 0xFF;
+      if(b < 0x80 || b > 0xBF) return 0;
+      if(b > 0xFF) return 0; // not a byte: this string is not a byte string
+    }
+    int b1 = s.charAt(i + 1) & 0xFF;
+    if(b0 == 0xE0 && b1 < 0xA0) return 0; // overlong 3-byte
+    if(b0 == 0xED && b1 > 0x9F) return 0; // UTF-16 surrogate half
+    if(b0 == 0xF0 && b1 < 0x90) return 0; // overlong 4-byte
+    if(b0 == 0xF4 && b1 > 0x8F) return 0; // beyond U+10FFFF
+    return n;
+  }
+
+  /**
+   * Decodes the {@code n}-byte UTF-8 sequence at {@code i}, which
+   * {@link #utf8Length} has already validated.
+   */
+  private static String utf8Decode(String s, int i, int n) {
+    int cp = s.charAt(i) & (0xFF >> (n + 1));
+    for(int k = 1; k < n; k++) {
+      cp = (cp << 6) | (s.charAt(i + k) & 0x3F);
+    }
+    return new String(Character.toChars(cp));
+  }
+
   public boolean isNil() {
     return type == 0;
   }

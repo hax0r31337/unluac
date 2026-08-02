@@ -1,8 +1,11 @@
 package unluac;
 
+import java.io.FileDescriptor;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.PrintStream;
 import java.io.RandomAccessFile;
+import java.io.UnsupportedEncodingException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.channels.FileChannel;
@@ -18,6 +21,14 @@ public class Main {
   public static String version = "1.2.2.155";
   
   public static void main(String[] args) {
+    // Decoded non-ASCII string constants must survive being redirected to a
+    // file, so pin stdout to UTF-8 instead of trusting the platform/console
+    // default (which varies by JVM version and by whether stdout is a tty).
+    try {
+      System.setOut(new PrintStream(new FileOutputStream(FileDescriptor.out), true, "UTF-8"));
+    } catch(UnsupportedEncodingException e) {
+      // UTF-8 is required of every JVM; if it is somehow missing, carry on.
+    }
     String fn = null;
     Configuration config = new Configuration();
     for(String arg : args) {
@@ -25,6 +36,8 @@ public class Main {
         // option
         if(arg.equals("--rawstring")) {
           config.rawstring = true;
+        } else if(arg.equals("--escape-unicode")) {
+          config.escapeUnicode = true;
         } else {
           error("unrecognized option: " + arg, true);
         }
@@ -80,7 +93,7 @@ public class Main {
     LFunction lmain = file_to_function(in, config);
     Decompiler d = new Decompiler(lmain);
     d.decompile();
-    final PrintStream pout = new PrintStream(out);
+    final PrintStream pout = new PrintStream(out, "UTF-8");
     d.print(new Output(new OutputProvider() {
 
       @Override
@@ -90,7 +103,8 @@ public class Main {
       
       @Override
       public void print(byte b) {
-        pout.print(b);
+        // write the byte itself; pout.print(b) would emit its decimal value
+        pout.write(b);
       }
 
       @Override
