@@ -27,6 +27,7 @@ import unluac.decompile.block.WhileBlock;
 import unluac.decompile.branch.AndBranch;
 import unluac.decompile.branch.AssignNode;
 import unluac.decompile.branch.Branch;
+import unluac.decompile.branch.CompareKNode;
 import unluac.decompile.branch.EQNode;
 import unluac.decompile.branch.LENode;
 import unluac.decompile.branch.LTNode;
@@ -57,6 +58,7 @@ import unluac.decompile.target.UpvalueTarget;
 import unluac.decompile.target.VariableTarget;
 import unluac.parse.LBoolean;
 import unluac.parse.LFunction;
+import unluac.parse.LNumber;
 import unluac.parse.LUpvalue;
 import unluac.util.Stack;
 
@@ -76,6 +78,12 @@ public class Decompiler {
   
   private final Op tforTarget;
   private final Op forTarget;
+  /** Lua 5.4 operand encoding (k flag, immediates, dedicated K opcodes). */
+  private final boolean kflag;
+  /** Hidden registers before a generic for-loop's declared variables. */
+  private final int tforInternal;
+  /** Lua 5.2/5.3 close-JMP encoding (see {@link Version#usesCloseJump}). */
+  private final boolean closeJump;
   
   public Decompiler(LFunction function) {
     this(function, null, -1);
@@ -109,6 +117,163 @@ public class Decompiler {
     vararg = function.vararg;
     tforTarget = function.header.version.getTForTarget();
     forTarget = function.header.version.getForTarget();
+    kflag = function.header.version.usesConstantFlag();
+    tforInternal = function.header.version.getTForInternalRegisters();
+    closeJump = function.header.version.usesCloseJump();
+  }
+  
+  /**
+   * Whether the JMP at {@code line} exists only for its upvalue-close side
+   * effect (5.2/5.3 JMP with A != 0): either it jumps to the very next
+   * instruction, or luac merged it into the loop's back jump that follows
+   * it, leaving two consecutive jumps to the loop head. Such a jump must
+   * not read as a break or as a loop of its own.
+   */
+  private boolean isCloseOnlyJump(int line) {
+    if(code.offset(line) == 0) return true;
+    if(closeJump && code.A(line) != 0 && line + 1 <= length && code.op(line + 1) == Op.JMP) {
+      return line + 1 + code.offset(line) == line + 2 + code.offset(line + 1);
+    }
+    return false;
+  }
+  
+  // ==== Version-dependent operand decoding ====
+  
+  /**
+   * An RK operand: a constant if flagged as one (index >= 256 before 5.4, the
+   * instruction's k bit in 5.4), else the register's current expression.
+   */
+  private Expression rk(int operand, boolean isConstant, int line) {
+    if(kflag) {
+      return isConstant ? f.getConstantExpression(operand) : r.getExpression(operand, line);
+    } else {
+      return r.getKExpression(operand, line);
+    }
+  }
+  
+  /** The RK(C) operand of a table store / SELF at {@code line}. */
+  private Expression rkC(int line) {
+    return rk(code.C(line), code.k(line) != 0, line);
+  }
+  
+  /** Whether the RK(C) operand at {@code line} is a constant. */
+  private boolean isConstantC(int line) {
+    return kflag ? code.k(line) != 0 : f.isConstant(code.C(line));
+  }
+  
+  /**
+   * A 5.4 GETTABUP/SETTABUP key, GETFIELD/SETFIELD key or K-opcode operand:
+   * always a constant in 5.4, an RK operand before that.
+   */
+  private Expression kOperand(int operand, int line) {
+    return kflag ? f.getConstantExpression(operand) : r.getKExpression(operand, line);
+  }
+  
+  /** A 5.4 register operand that was RK-encoded before 5.4. */
+  private Expression rOperand(int operand, int line) {
+    return kflag ? r.getExpression(operand, line) : r.getKExpression(operand, line);
+  }
+  
+  /**
+   * The immediate operand of a 5.4 comparison (EQI/LTI/...): the signed B
+   * field, printed as a float when the C flag says the source wrote one.
+   */
+  private Expression immediate(int value, boolean isFloat) {
+    return new ConstantExpression(new Constant(isFloat ? LNumber.makeFloat(value) : LNumber.makeInteger(value)), -1);
+  }
+  
+  /** The test flag of TEST/TESTSET: C before 5.4, k in 5.4. */
+  private boolean testFlag(int line) {
+    return kflag ? code.k(line) != 0 : code.C(line) != 0;
+  }
+  
+  /**
+   * The metamethod-dispatch instruction (MMBIN/MMBINI/MMBINK) that follows
+   * every 5.4 arithmetic instruction, or -1 if the next line is not one.
+   */
+  private int metamethodLine(int line) {
+    if(line + 1 > length) return -1;
+    Op op = code.op(line + 1);
+    if(op == Op.MMBIN || op == Op.MMBINI || op == Op.MMBINK) return line + 1;
+    return -1;
+  }
+  
+  /** Operator symbol for a Lua 5.4 TMS event index (ltm.h). */
+  private static String eventOperator(int event) {
+    switch(event) {
+      case 6: return "+";
+      case 7: return "-";
+      case 8: return "*";
+      case 9: return "%";
+      case 10: return "^";
+      case 11: return "/";
+      case 12: return "//";
+      case 13: return "&";
+      case 14: return "|";
+      case 15: return "~";
+      case 16: return "<<";
+      case 17: return ">>";
+      default: return null;
+    }
+  }
+  
+  private static Expression makeBinary(String op, Expression left, Expression right) {
+    switch(op) {
+      case "+": return Expression.makeADD(left, right);
+      case "-": return Expression.makeSUB(left, right);
+      case "*": return Expression.makeMUL(left, right);
+      case "%": return Expression.makeMOD(left, right);
+      case "^": return Expression.makePOW(left, right);
+      case "/": return Expression.makeDIV(left, right);
+      case "//": return Expression.makeIDIV(left, right);
+      case "&": return Expression.makeBAND(left, right);
+      case "|": return Expression.makeBOR(left, right);
+      case "~": return Expression.makeBXOR(left, right);
+      case "<<": return Expression.makeSHL(left, right);
+      case ">>": return Expression.makeSHR(left, right);
+      default: throw new IllegalStateException("Unknown operator: " + op);
+    }
+  }
+  
+  /**
+   * A 5.4 arithmetic instruction whose second operand is an immediate (ADDI,
+   * SHRI, SHLI). luac folds {@code x - 5} into {@code ADDI x -5} and
+   * {@code x << 3} into {@code SHRI x -3}, recording the source operator and
+   * the source constant in the trailing MMBINI (event in C, operand in sB,
+   * flip in k); reconstruct from there when present.
+   */
+  private Expression immediateArithmetic(int line, String defaultOp) {
+    Expression left = r.getExpression(code.B(line), line);
+    int value = code.sC(line);
+    String op = defaultOp;
+    boolean flip = false;
+    int mm = metamethodLine(line);
+    if(mm >= 0 && code.op(mm) == Op.MMBINI) {
+      String eventOp = eventOperator(code.C(mm));
+      if(eventOp != null) {
+        op = eventOp;
+        value = code.sB(mm);
+        flip = code.k(mm) != 0;
+      }
+    }
+    Expression constant = new ConstantExpression(new Constant(value), -1);
+    return flip ? makeBinary(op, constant, left) : makeBinary(op, left, constant);
+  }
+  
+  /**
+   * A 5.4 arithmetic instruction whose second operand is a constant-table
+   * entry (ADDK...BXORK). The MMBINK's k flag records that the source wrote
+   * the constant first ({@code 5 + x}).
+   */
+  private Expression constantArithmetic(int line, String op) {
+    Expression left = r.getExpression(code.B(line), line);
+    Expression constant = f.getConstantExpression(code.C(line));
+    boolean flip = false;
+    int mm = metamethodLine(line);
+    if(mm >= 0 && code.op(mm) == Op.MMBINK) {
+      flip = code.k(mm) != 0;
+    }
+    return flip ? makeBinary(op, constant, left) : makeBinary(op, left, constant);
   }
   
   /**
@@ -136,6 +301,19 @@ public class Decompiler {
           }
         }
       }
+    }
+  }
+
+  /**
+   * Lua 5.4 {@code TBC A}: the local in register A was declared
+   * {@code <close>}. Record it on the declaration so the {@code local}
+   * statement prints the attribute (without it the recompiled code would not
+   * close the value).
+   */
+  private void markToBeClosed(int register, int line) {
+    Declaration decl = r.getDeclaration(register, line);
+    if(decl != null) {
+      decl.toBeClosed = true;
     }
   }
 
@@ -239,11 +417,11 @@ public class Decompiler {
     }
   }
   
-  private int fb2int50(int fb) {
+  public static int fb2int50(int fb) {
     return (fb & 7) << (fb >> 3);
   }
   
-  private int fb2int(int fb) {
+  public static int fb2int(int fb) {
     int exponent = (fb >> 3) & 0x1f;
     if(exponent == 0) {
       return fb;
@@ -265,8 +443,25 @@ public class Decompiler {
       case LOADK:
         operations.add(new RegisterSet(line, A, f.getConstantExpression(Bx)));
         break;
+      case LOADKX:
+        operations.add(new RegisterSet(line, A, f.getConstantExpression(code.Ax(line + 1))));
+        skip[line + 1] = true;
+        break;
+      case LOADI:
+        operations.add(new RegisterSet(line, A, new ConstantExpression(new Constant(code.sBx(line)), -1)));
+        break;
+      case LOADF:
+        operations.add(new RegisterSet(line, A, new ConstantExpression(new Constant(LNumber.makeFloat(code.sBx(line))), -1)));
+        break;
       case LOADBOOL:
         operations.add(new RegisterSet(line, A, new ConstantExpression(new Constant(B != 0 ? LBoolean.LTRUE : LBoolean.LFALSE), -1)));
+        break;
+      case LOADFALSE:
+      case LFALSESKIP:
+        operations.add(new RegisterSet(line, A, new ConstantExpression(new Constant(LBoolean.LFALSE), -1)));
+        break;
+      case LOADTRUE:
+        operations.add(new RegisterSet(line, A, new ConstantExpression(new Constant(LBoolean.LTRUE), -1)));
         break;
       case LOADNIL: {
         int maximum;
@@ -285,28 +480,55 @@ public class Decompiler {
         operations.add(new RegisterSet(line, A, upvalues.getExpression(B)));
         break;
       case GETTABUP:
-        operations.add(new RegisterSet(line, A, new TableReference(upvalues.getExpression(B), r.getKExpression(C, line))));
+        operations.add(new RegisterSet(line, A, new TableReference(upvalues.getExpression(B), kOperand(C, line))));
         break;
       case GETGLOBAL:
         operations.add(new RegisterSet(line, A, f.getGlobalExpression(Bx)));
         break;
       case GETTABLE:
-        operations.add(new RegisterSet(line, A, new TableReference(r.getExpression(B, line), r.getKExpression(C, line))));
+        operations.add(new RegisterSet(line, A, new TableReference(r.getExpression(B, line), rOperand(C, line))));
+        break;
+      case GETI:
+        operations.add(new RegisterSet(line, A, new TableReference(r.getExpression(B, line), new ConstantExpression(new Constant(C), -1))));
+        break;
+      case GETFIELD:
+        operations.add(new RegisterSet(line, A, new TableReference(r.getExpression(B, line), f.getConstantExpression(C))));
         break;
       case SETUPVAL:
         operations.add(new UpvalueSet(line, upvalues.getName(B), r.getExpression(A, line)));
         break;
       case SETTABUP:
-        operations.add(new TableSet(line, upvalues.getExpression(A), r.getKExpression(B, line), r.getKExpression(C, line), true, line));
+        operations.add(new TableSet(line, upvalues.getExpression(A), kOperand(B, line), rkC(line), true, line));
         break;
       case SETGLOBAL:
         operations.add(new GlobalSet(line, f.getGlobalName(Bx), r.getExpression(A, line)));
         break;
       case SETTABLE:
-        operations.add(new TableSet(line, r.getExpression(A, line), r.getKExpression(B, line), r.getKExpression(C, line), true, line));
+        operations.add(new TableSet(line, r.getExpression(A, line), rOperand(B, line), rkC(line), true, line));
+        break;
+      case SETI:
+        operations.add(new TableSet(line, r.getExpression(A, line), new ConstantExpression(new Constant(B), -1), rkC(line), true, line));
+        break;
+      case SETFIELD:
+        operations.add(new TableSet(line, r.getExpression(A, line), f.getConstantExpression(B), rkC(line), true, line));
         break;
       case NEWTABLE:
-        operations.add(new RegisterSet(line, A, new TableLiteral(fb2int(B), fb2int(C))));
+        if(kflag) {
+          // 5.4: C is the array size (plus EXTRAARG * 256 when k is set) and
+          // B encodes the hash size as ceil(log2(size)) + 1; the EXTRAARG is
+          // always present.
+          int arraySize = C;
+          if(code.k(line) != 0 && line + 1 <= length) {
+            arraySize += code.Ax(line + 1) * 256;
+          }
+          int hashSize = B == 0 ? 0 : 1 << (B - 1);
+          operations.add(new RegisterSet(line, A, new TableLiteral(arraySize, hashSize)));
+          if(line + 1 <= length && code.op(line + 1) == Op.EXTRAARG) {
+            skip[line + 1] = true;
+          }
+        } else {
+          operations.add(new RegisterSet(line, A, new TableLiteral(fb2int(B), fb2int(C))));
+        }
         break;
       case NEWTABLE50:
         operations.add(new RegisterSet(line, A, new TableLiteral(fb2int50(B), 1 << C)));
@@ -315,44 +537,95 @@ public class Decompiler {
         // We can later determine is : syntax was used by comparing subexpressions with ==
         Expression common = r.getExpression(B, line);
         operations.add(new RegisterSet(line, A + 1, common));
-        operations.add(new RegisterSet(line, A, new TableReference(common, r.getKExpression(C, line))));
+        operations.add(new RegisterSet(line, A, new TableReference(common, rkC(line))));
         break;
       }
       case ADD:
-        operations.add(new RegisterSet(line, A, Expression.makeADD(r.getKExpression(B, line), r.getKExpression(C, line))));
+        operations.add(new RegisterSet(line, A, Expression.makeADD(rOperand(B, line), rOperand(C, line))));
         break;
       case SUB:
-        operations.add(new RegisterSet(line, A, Expression.makeSUB(r.getKExpression(B, line), r.getKExpression(C, line))));
+        operations.add(new RegisterSet(line, A, Expression.makeSUB(rOperand(B, line), rOperand(C, line))));
         break;
       case MUL:
-        operations.add(new RegisterSet(line, A, Expression.makeMUL(r.getKExpression(B, line), r.getKExpression(C, line))));
+        operations.add(new RegisterSet(line, A, Expression.makeMUL(rOperand(B, line), rOperand(C, line))));
         break;
       case DIV:
-        operations.add(new RegisterSet(line, A, Expression.makeDIV(r.getKExpression(B, line), r.getKExpression(C, line))));
+        operations.add(new RegisterSet(line, A, Expression.makeDIV(rOperand(B, line), rOperand(C, line))));
         break;
       case MOD:
-        operations.add(new RegisterSet(line, A, Expression.makeMOD(r.getKExpression(B, line), r.getKExpression(C, line))));
+        operations.add(new RegisterSet(line, A, Expression.makeMOD(rOperand(B, line), rOperand(C, line))));
         break;
       case POW:
-        operations.add(new RegisterSet(line, A, Expression.makePOW(r.getKExpression(B, line), r.getKExpression(C, line))));
+        operations.add(new RegisterSet(line, A, Expression.makePOW(rOperand(B, line), rOperand(C, line))));
         break;
       case IDIV:
-        operations.add(new RegisterSet(line, A, Expression.makeIDIV(r.getKExpression(B, line), r.getKExpression(C, line))));
+        operations.add(new RegisterSet(line, A, Expression.makeIDIV(rOperand(B, line), rOperand(C, line))));
         break;
       case BAND:
-        operations.add(new RegisterSet(line, A, Expression.makeBAND(r.getKExpression(B, line), r.getKExpression(C, line))));
+        operations.add(new RegisterSet(line, A, Expression.makeBAND(rOperand(B, line), rOperand(C, line))));
         break;
       case BOR:
-        operations.add(new RegisterSet(line, A, Expression.makeBOR(r.getKExpression(B, line), r.getKExpression(C, line))));
+        operations.add(new RegisterSet(line, A, Expression.makeBOR(rOperand(B, line), rOperand(C, line))));
         break;
       case BXOR:
-        operations.add(new RegisterSet(line, A, Expression.makeBXOR(r.getKExpression(B, line), r.getKExpression(C, line))));
+        operations.add(new RegisterSet(line, A, Expression.makeBXOR(rOperand(B, line), rOperand(C, line))));
         break;
       case SHL:
-        operations.add(new RegisterSet(line, A, Expression.makeSHL(r.getKExpression(B, line), r.getKExpression(C, line))));
+        operations.add(new RegisterSet(line, A, Expression.makeSHL(rOperand(B, line), rOperand(C, line))));
         break;
       case SHR:
-        operations.add(new RegisterSet(line, A, Expression.makeSHR(r.getKExpression(B, line), r.getKExpression(C, line))));
+        operations.add(new RegisterSet(line, A, Expression.makeSHR(rOperand(B, line), rOperand(C, line))));
+        break;
+      case ADDI:
+        operations.add(new RegisterSet(line, A, immediateArithmetic(line, "+")));
+        break;
+      case SHRI:
+        operations.add(new RegisterSet(line, A, immediateArithmetic(line, ">>")));
+        break;
+      case SHLI:
+        operations.add(new RegisterSet(line, A, immediateArithmetic(line, "<<")));
+        break;
+      case ADDK:
+        operations.add(new RegisterSet(line, A, constantArithmetic(line, "+")));
+        break;
+      case SUBK:
+        operations.add(new RegisterSet(line, A, constantArithmetic(line, "-")));
+        break;
+      case MULK:
+        operations.add(new RegisterSet(line, A, constantArithmetic(line, "*")));
+        break;
+      case MODK:
+        operations.add(new RegisterSet(line, A, constantArithmetic(line, "%")));
+        break;
+      case POWK:
+        operations.add(new RegisterSet(line, A, constantArithmetic(line, "^")));
+        break;
+      case DIVK:
+        operations.add(new RegisterSet(line, A, constantArithmetic(line, "/")));
+        break;
+      case IDIVK:
+        operations.add(new RegisterSet(line, A, constantArithmetic(line, "//")));
+        break;
+      case BANDK:
+        operations.add(new RegisterSet(line, A, constantArithmetic(line, "&")));
+        break;
+      case BORK:
+        operations.add(new RegisterSet(line, A, constantArithmetic(line, "|")));
+        break;
+      case BXORK:
+        operations.add(new RegisterSet(line, A, constantArithmetic(line, "~")));
+        break;
+      case MMBIN:
+      case MMBINI:
+      case MMBINK:
+        /* Metamethod dispatch for the preceding arithmetic; no source effect. */
+        break;
+      case EXTRAARG:
+      case VARARGPREP:
+        /* Data / prologue; no source effect. */
+        break;
+      case TBC:
+        markToBeClosed(A, line);
         break;
       case UNM:
         operations.add(new RegisterSet(line, A, Expression.makeUNM(r.getExpression(B, line))));
@@ -367,10 +640,13 @@ public class Decompiler {
         operations.add(new RegisterSet(line, A, Expression.makeBNOT(r.getExpression(B, line))));
         break;
       case CONCAT: {
-        Expression value = r.getExpression(C, line);
+        // 5.0-5.3: R(A) := R(B) .. ... .. R(C); 5.4: R[A] := R[A] .. ... .. R[A+B-1]
+        int first = kflag ? A : B;
+        int last = kflag ? A + B - 1 : C;
+        Expression value = r.getExpression(last, line);
         //Remember that CONCAT is right associative.
-        while(C-- > B) {
-          value = Expression.makeCONCAT(r.getExpression(C, line), value);
+        while(last-- > first) {
+          value = Expression.makeCONCAT(r.getExpression(last, line), value);
         }
         operations.add(new RegisterSet(line, A, value));        
         break;
@@ -379,6 +655,12 @@ public class Decompiler {
       case EQ:
       case LT:
       case LE:
+      case EQK:
+      case EQI:
+      case LTI:
+      case LEI:
+      case GTI:
+      case GEI:
       case TEST:
       case TESTSET:
       case TEST50:
@@ -428,6 +710,12 @@ public class Decompiler {
         operations.add(new ReturnOperation(line, values));
         break;
       }
+      case RETURN0:
+        operations.add(new ReturnOperation(line, new Expression[0]));
+        break;
+      case RETURN1:
+        operations.add(new ReturnOperation(line, new Expression[] {r.getExpression(A, line)}));
+        break;
       case FORLOOP:
       case FORPREP:
       case TFORPREP:
@@ -445,16 +733,28 @@ public class Decompiler {
         break;
       }
       case SETLIST: {
-        if(C == 0) {
-          C = code.codepoint(line + 1);
-          skip[line + 1] = true;
+        int base;
+        if(kflag) {
+          // 5.4: C is the count of elements already stored (plus EXTRAARG * 256
+          // when k is set); R[A][C + i] := R[A + i].
+          base = C;
+          if(code.k(line) != 0) {
+            base += code.Ax(line + 1) * 256;
+            skip[line + 1] = true;
+          }
+        } else {
+          if(C == 0) {
+            C = code.codepoint(line + 1);
+            skip[line + 1] = true;
+          }
+          base = (C - 1) * 50;
         }
         if(B == 0) {
           B = registers - A - 1;
         }
         Expression table = r.getValue(A, line);
         for(int i = 1; i <= B; i++) {
-          operations.add(new TableSet(line, table, new ConstantExpression(new Constant((C - 1) * 50 + i), -1), r.getExpression(A + i, line), false, r.getUpdated(A + i, line)));
+          operations.add(new TableSet(line, table, new ConstantExpression(new Constant(base + i), -1), r.getExpression(A + i, line), false, r.getUpdated(A + i, line)));
         }
         break;
       }
@@ -472,11 +772,13 @@ public class Decompiler {
         break;
       }
       case VARARG: {
-        boolean multiple = (B != 2);
-        if(B == 1) throw new IllegalStateException();
-        if(B == 0) B = registers - A + 1;
-        Expression value = new Vararg(B - 1, multiple);
-        for(int register = A; register <= A + B - 2; register++) {
+        // The result count is B before 5.4 and C in 5.4.
+        int count = kflag ? C : B;
+        boolean multiple = (count != 2);
+        if(count == 1) throw new IllegalStateException();
+        if(count == 0) count = registers - A + 1;
+        Expression value = new Vararg(count - 1, multiple);
+        for(int register = A; register <= A + count - 2; register++) {
           operations.add(new RegisterSet(line, register, value));
         }
         break;
@@ -505,8 +807,8 @@ public class Decompiler {
     reverseTarget = new boolean[length + 1];
     Arrays.fill(reverseTarget, false);
     for(int line = 1; line <= length; line++) {
-      if(code.op(line) == Op.JMP && code.sBx(line) < 0) {
-        reverseTarget[line + 1 + code.sBx(line)] = true;
+      if(code.op(line) == Op.JMP && code.offset(line) < 0) {
+        reverseTarget[line + 1 + code.offset(line)] = true;
       }
     }
   }
@@ -642,7 +944,7 @@ public class Decompiler {
         if(assign != null) {
           
         } else if(!newLocals.isEmpty() && code.op(line) != Op.FORPREP) {
-          if(code.op(line) != Op.JMP || code.op(line + 1 + code.sBx(line)) != tforTarget) {
+          if(code.op(line) != Op.JMP || code.op(line + 1 + code.offset(line)) != tforTarget) {
             assign = new Assignment();
             assign.declare(newLocals.get(0).begin);
             for(Declaration decl : newLocals) {
@@ -668,9 +970,11 @@ public class Decompiler {
       case SETGLOBAL:
         return !r.isLocal(code.A(line), line);
       case SETTABLE:
-      case SETTABUP: {
+      case SETTABUP:
+      case SETI:
+      case SETFIELD: {
         int C = code.C(line);
-        if(f.isConstant(C)) {
+        if(isConstantC(line)) {
           return false;
         } else {
           return !r.isLocal(C, line);
@@ -690,12 +994,16 @@ public class Decompiler {
       case SETGLOBAL:
         return new GlobalTarget(f.getGlobalName(code.Bx(line)));
       case SETTABLE:
-        return new TableTarget(r.getExpression(code.A(line), previous), r.getKExpression(code.B(line), previous));
+        return new TableTarget(r.getExpression(code.A(line), previous), rOperand(code.B(line), previous));
       case SETTABUP: {
         int A = code.A(line);
         int B = code.B(line);
-        return new TableTarget(upvalues.getExpression(A), r.getKExpression(B, previous));
+        return new TableTarget(upvalues.getExpression(A), kOperand(B, previous));
       }
+      case SETI:
+        return new TableTarget(r.getExpression(code.A(line), previous), new ConstantExpression(new Constant(code.B(line)), -1));
+      case SETFIELD:
+        return new TableTarget(r.getExpression(code.A(line), previous), f.getConstantExpression(code.B(line)));
       default:
         throw new IllegalStateException();
     }
@@ -713,7 +1021,9 @@ public class Decompiler {
         return r.getExpression(A, previous);
       case SETTABLE:
       case SETTABUP:
-        if(f.isConstant(C)) {
+      case SETI:
+      case SETFIELD:
+        if(isConstantC(line)) {
           throw new IllegalStateException();
         } else {
           return r.getExpression(C, previous);
@@ -782,90 +1092,90 @@ public class Decompiler {
     for(int line = 1; line <= length; line++) {
       if(!skip[line]) {
         switch(code.op(line)) {
-          case EQ: {
-            EQNode node = new EQNode(code.B(line), code.C(line), code.A(line) != 0, line, line + 2, line + 2 + code.sBx(line + 1)); 
-            stack.push(node);
-            skip[line + 1] = true;
-            if(code.op(node.end) == Op.LOADBOOL) {
-              if(code.C(node.end) != 0) {
-                node.isCompareSet = true;
-                node.setTarget = code.A(node.end);
-              } else if(node.end - 1 >= 1 && code.op(node.end - 1) == Op.LOADBOOL) {
-                if(code.C(node.end - 1) != 0) {
-                  node.isCompareSet = true;
-                  node.setTarget = code.A(node.end);
-                }
-              }
-            }
-            continue;
-          }
-          case LT: {
-            LTNode node = new LTNode(code.B(line), code.C(line), code.A(line) != 0, line, line + 2, line + 2 + code.sBx(line + 1)); 
-            stack.push(node);
-            skip[line + 1] = true;
-            if(code.op(node.end) == Op.LOADBOOL) {
-              if(code.C(node.end) != 0) {
-                node.isCompareSet = true;
-                node.setTarget = code.A(node.end);
-              } else if(node.end - 1 >= 1 && code.op(node.end - 1) == Op.LOADBOOL) {
-                if(code.C(node.end - 1) != 0) {
-                  node.isCompareSet = true;
-                  node.setTarget = code.A(node.end);
-                }
-              }
-            }
-            continue;
-          }
+          case EQ:
+          case LT:
           case LE: {
-            LENode node = new LENode(code.B(line), code.C(line), code.A(line) != 0, line, line + 2, line + 2 + code.sBx(line + 1));
-            stack.push(node);
-            skip[line + 1] = true;
-            if(code.op(node.end) == Op.LOADBOOL) {
-              if(code.C(node.end) != 0) {
-                node.isCompareSet = true;
-                node.setTarget = code.A(node.end);
-              } else if(node.end - 1 >= 1 && code.op(node.end - 1) == Op.LOADBOOL) {
-                if(code.C(node.end - 1) != 0) {
-                  node.isCompareSet = true;
-                  node.setTarget = code.A(node.end);
-                }
-              }
+            // 5.0-5.3: op A B C compares RK(B) with RK(C), A inverts.
+            // 5.4: op A B k compares R[A] with R[B], k inverts.
+            int left = kflag ? code.A(line) : code.B(line);
+            int right = kflag ? code.B(line) : code.C(line);
+            boolean invert = kflag ? code.k(line) != 0 : code.A(line) != 0;
+            int end = conditionTarget(line + 1);
+            Branch node;
+            switch(code.op(line)) {
+              case EQ:
+                node = new EQNode(left, right, invert, line, line + 2, end);
+                break;
+              case LT:
+                node = new LTNode(left, right, invert, line, line + 2, end);
+                break;
+              default:
+                node = new LENode(left, right, invert, line, line + 2, end);
+                break;
             }
+            pushCompare(stack, node);
+            skip[line + 1] = true;
+            continue;
+          }
+          case EQK: {
+            int end = conditionTarget(line + 1);
+            pushCompare(stack, new CompareKNode(code.A(line), f.getConstantExpression(code.B(line)), "==", code.k(line) != 0, line, line + 2, end));
+            skip[line + 1] = true;
+            continue;
+          }
+          case EQI:
+          case LTI:
+          case LEI:
+          case GTI:
+          case GEI: {
+            int end = conditionTarget(line + 1);
+            String op;
+            switch(code.op(line)) {
+              case EQI: op = "=="; break;
+              case LTI: op = "<"; break;
+              case LEI: op = "<="; break;
+              case GTI: op = ">"; break;
+              default: op = ">="; break;
+            }
+            Expression constant = immediate(code.sB(line), code.C(line) != 0);
+            pushCompare(stack, new CompareKNode(code.A(line), constant, op, code.k(line) != 0, line, line + 2, end));
+            skip[line + 1] = true;
             continue;
           }
           case TEST:
-            stack.push(new TestNode(code.A(line), code.C(line) != 0, line, line + 2, line + 2 + code.sBx(line + 1)));
+            stack.push(new TestNode(code.A(line), testFlag(line), line, line + 2, conditionTarget(line + 1)));
             skip[line + 1] = true;
             continue;
           case TESTSET:
             testset = true;
-            testsetend = line + 2 + code.sBx(line + 1);
-            stack.push(new TestSetNode(code.A(line), code.B(line), code.C(line) != 0, line, line + 2, line + 2 + code.sBx(line + 1)));
+            testsetend = conditionTarget(line + 1);
+            stack.push(new TestSetNode(code.A(line), code.B(line), testFlag(line), line, line + 2, testsetend));
             skip[line + 1] = true;            
             continue;
           case TEST50:
             if(code.A(line) == code.B(line)) {
-              stack.push(new TestNode(code.A(line), code.C(line) != 0, line, line + 2, line + 2 + code.sBx(line + 1)));
+              stack.push(new TestNode(code.A(line), code.C(line) != 0, line, line + 2, conditionTarget(line + 1)));
             } else {
               testset = true;
-              testsetend = line + 2 + code.sBx(line + 1);
-              stack.push(new TestSetNode( code.A(line), code.B(line), code.C(line) != 0, line, line + 2, line + 2 + code.sBx(line + 1)));
+              testsetend = conditionTarget(line + 1);
+              stack.push(new TestSetNode( code.A(line), code.B(line), code.C(line) != 0, line, line + 2, testsetend));
             }
             skip[line + 1] = true;
             continue;
           case JMP: {
             reduce = true;
-            int tline = line + 1 + code.sBx(line);
-            if(tline >= 2 && code.op(tline - 1) == Op.LOADBOOL && code.C(tline - 1) != 0) {
+            int tline = line + 1 + code.offset(line);
+            if(tline >= 2 && code.isLoadBoolSkip(tline - 1)) {
               stack.push(new TrueNode(code.A(tline - 1), false, line, line + 1, tline));
               skip[line + 1] = true;
-            } else if(code.op(tline) == tforTarget && !skip[tline]) {
+            } else if(!kflag && code.op(tline) == tforTarget && !skip[tline]) {
               int A = code.A(tline);
               int C = code.C(tline);
               if(C == 0) throw new IllegalStateException();
-              r.setInternalLoopVariable(A, tline, line + 1); //TODO: end?
-              r.setInternalLoopVariable(A + 1, tline, line + 1);
-              r.setInternalLoopVariable(A + 2, tline, line + 1);
+              int setupStart = loopSetupStart(line, A);
+              r.setInternalLoopVariable(A, tline, line + 1, setupStart); //TODO: end?
+              r.setInternalLoopVariable(A + 1, tline, line + 1, setupStart);
+              r.setInternalLoopVariable(A + 2, tline, line + 1, setupStart);
               for(int index = 1; index <= C; index++) {
                 r.setExplicitLoopVariable(A + 2 + index, line, tline + 2); //TODO: end?
               }
@@ -874,15 +1184,16 @@ public class Decompiler {
               blocks.add(new TForBlock(function, line + 1, tline + 2, A, C, r));
             } else if(code.op(tline) == forTarget && !skip[tline]) {
               int A = code.A(tline);
-              r.setInternalLoopVariable(A, tline, line + 1); //TODO: end?
-              r.setInternalLoopVariable(A + 1, tline, line + 1);
-              r.setInternalLoopVariable(A + 2, tline, line + 1);
+              int setupStart = loopSetupStart(line, A);
+              r.setInternalLoopVariable(A, tline, line + 1, setupStart); //TODO: end?
+              r.setInternalLoopVariable(A + 1, tline, line + 1, setupStart);
+              r.setInternalLoopVariable(A + 2, tline, line + 1, setupStart);
               skip[tline] = true;
               blocks.add(new ForBlock(function, line + 1, tline + 1, A, r));
-            } else if(code.sBx(line) == 2 && code.op(line + 1) == Op.LOADBOOL && code.C(line + 1) != 0) {
+            } else if(code.offset(line) == 2 && code.isLoadBoolSkip(line + 1)) {
               /* This is the tail of a boolean set with a compare node and assign node */
               blocks.add(new BooleanIndicator(function, line));
-            } else if(code.op(tline) == Op.JMP && code.sBx(tline) + tline == line) {
+            } else if(code.op(tline) == Op.JMP && code.offset(tline) + tline == line) {
               if(first)
                 blocks.add(new AlwaysLoop(function, line, tline+1));
               skip[tline] = true;
@@ -894,11 +1205,8 @@ public class Decompiler {
                 }
               }
               */
-              if(code.sBx(line) == 0) {
-                /* A jump to the very next instruction transfers no control; it
-                 * exists only for its upvalue-close side effect (5.2+ JMP with
-                 * A != 0 at the end of a loop body whose locals are captured).
-                 * It must not read as a break. */
+              if(isCloseOnlyJump(line)) {
+                /* Exists only for its upvalue-close side effect. */
               } else if(first || loopRemoved[line] || reverseTarget[line+1]) {
                 if(!isBreak[line]) {
                   if(tline > line) {
@@ -906,7 +1214,7 @@ public class Decompiler {
                     blocks.add(new Break(function, line, tline));
                   } else {
                     Block enclosing = enclosingBreakableBlock(line);
-                    if(enclosing != null && enclosing.breakable() && code.op(enclosing.end) == Op.JMP && code.sBx(enclosing.end) + enclosing.end + 1 == tline) {
+                    if(enclosing != null && enclosing.breakable() && code.op(enclosing.end) == Op.JMP && code.offset(enclosing.end) + enclosing.end + 1 == tline) {
                       isBreak[line] = true;
                       blocks.add(new Break(function, line, enclosing.end));
                     } else {
@@ -932,28 +1240,44 @@ public class Decompiler {
             }
             break;
           }
-          case FORPREP:
+          case FORPREP: {
             reduce = true;
-            blocks.add(new ForBlock(function, line + 1, line + 2 + code.sBx(line), code.A(line), r));
-            skip[line + 1 + code.sBx(line)] = true;
-            r.setInternalLoopVariable(code.A(line), line, line + 2 + code.sBx(line));
-            r.setInternalLoopVariable(code.A(line) + 1, line, line + 2 + code.sBx(line));
-            r.setInternalLoopVariable(code.A(line) + 2, line, line + 2 + code.sBx(line));
-            r.setExplicitLoopVariable(code.A(line) + 3, line, line + 2 + code.sBx(line));
+            blocks.add(new ForBlock(function, line + 1, line + 2 + code.offset(line), code.A(line), r));
+            skip[line + 1 + code.offset(line)] = true;
+            int setupStart = loopSetupStart(line, code.A(line));
+            r.setInternalLoopVariable(code.A(line), line, line + 2 + code.offset(line), setupStart);
+            r.setInternalLoopVariable(code.A(line) + 1, line, line + 2 + code.offset(line), setupStart);
+            r.setInternalLoopVariable(code.A(line) + 2, line, line + 2 + code.offset(line), setupStart);
+            r.setExplicitLoopVariable(code.A(line) + 3, line, line + 2 + code.offset(line));
             break;
+          }
           case FORLOOP:
             /* Should be skipped by preceding FORPREP */
             throw new IllegalStateException();
           case TFORPREP: {
             reduce = true;
-            int tline = line + 1 + code.sBx(line);
+            int tline = line + 1 + code.offset(line);
             int A = code.A(tline);
             int C = code.C(tline);
-            r.setInternalLoopVariable(A, tline, line + 1); // TODO: end?
-            r.setInternalLoopVariable(A + 1, tline, line + 1);
-            r.setInternalLoopVariable(A + 2, tline, line + 1);
-            for(int index = 1; index <= C; index++) {
-              r.setExplicitLoopVariable(A + 2 + index, line, tline + 2); // TODO: end?
+            int setupStart = loopSetupStart(line, A);
+            if(kflag) {
+              // 5.4: TFORPREP jumps forward to TFORCALL; TFORLOOP follows it.
+              // Four hidden registers (iterator, state, control, closing value)
+              // precede the declared variables.
+              for(int i = 0; i < tforInternal; i++) {
+                r.setInternalLoopVariable(A + i, tline, line + 1, setupStart);
+              }
+              for(int index = 1; index <= C; index++) {
+                r.setExplicitLoopVariable(A + tforInternal - 1 + index, line, tline + 2);
+              }
+            } else {
+              // 5.0: TFORPREP jumps forward to TFORLOOP.
+              r.setInternalLoopVariable(A, tline, line + 1, setupStart); // TODO: end?
+              r.setInternalLoopVariable(A + 1, tline, line + 1, setupStart);
+              r.setInternalLoopVariable(A + 2, tline, line + 1, setupStart);
+              for(int index = 1; index <= C; index++) {
+                r.setExplicitLoopVariable(A + 2 + index, line, tline + 2); // TODO: end?
+              }
             }
             skip[tline] = true;
             skip[tline + 1] = true;
@@ -987,7 +1311,7 @@ public class Decompiler {
             isAssignNode = true;
             compareCorrect = true;
             //assignEnd = stack.peek().begin;
-            if(code.C(assignEnd) != 0) {
+            if(code.isLoadBoolSkip(assignEnd)) {
               assignEnd += 2;
             } else {
               assignEnd += 1;
@@ -995,28 +1319,28 @@ public class Decompiler {
             //System.exit(0);
           } else if(stack.peek().isCompareSet) {
             //System.err.println("c" + stack.peek().setTarget); 
-            if(code.op(stack.peek().begin) != Op.LOADBOOL || code.C(stack.peek().begin) == 0) {
+            if(!code.isLoadBoolSkip(stack.peek().begin)) {
               isAssignNode = true;
-              if(code.C(assignEnd) != 0) {
+              if(code.isLoadBoolSkip(assignEnd)) {
                 assignEnd += 2;
               } else {
                 assignEnd += 1;
               }
               compareCorrect = true;
             }
-          } else if(assignEnd - 3 >= 1 && code.op(assignEnd - 2) == Op.LOADBOOL && code.C(assignEnd - 2) != 0 && code.op(assignEnd - 3) == Op.JMP && code.sBx(assignEnd - 3) == 2) {
+          } else if(assignEnd - 3 >= 1 && code.isLoadBoolSkip(assignEnd - 2) && code.op(assignEnd - 3) == Op.JMP && code.offset(assignEnd - 3) == 2) {
             if(stack.peek() instanceof TestNode) {
               TestNode node = (TestNode) stack.peek();
               if(node.test == code.A(assignEnd - 2)) {
                 isAssignNode = true;
               }
             }
-          } else if(assignEnd - 2 >= 1 && code.op(assignEnd - 1) == Op.LOADBOOL && code.C(assignEnd - 1) != 0 && code.op(assignEnd - 2) == Op.JMP && code.sBx(assignEnd - 2) == 2) {
+          } else if(assignEnd - 2 >= 1 && code.isLoadBoolSkip(assignEnd - 1) && code.op(assignEnd - 2) == Op.JMP && code.offset(assignEnd - 2) == 2) {
             if(stack.peek() instanceof TestNode) {
               isAssignNode = true;
               assignEnd += 1;
             }
-          } else if(assignEnd - 1 >= 1 && code.op(assignEnd) == Op.LOADBOOL && code.C(assignEnd) != 0 && code.op(assignEnd - 1) == Op.JMP && code.sBx(assignEnd - 1) == 2) {
+          } else if(assignEnd - 1 >= 1 && assignEnd <= length && code.isLoadBoolSkip(assignEnd) && code.op(assignEnd - 1) == Op.JMP && code.offset(assignEnd - 1) == 2) {
             if(stack.peek() instanceof TestNode) {
               isAssignNode = true;
               assignEnd += 2;
@@ -1027,7 +1351,7 @@ public class Decompiler {
               isAssignNode = true;
             }
           }
-          if(!compareCorrect && assignEnd - 1 == stack.peek().begin && code.op(stack.peek().begin) == Op.LOADBOOL && code.C(stack.peek().begin) != 0) {
+          if(!compareCorrect && assignEnd - 1 == stack.peek().begin && code.isLoadBoolSkip(stack.peek().begin)) {
             backup = null;
             int begin = stack.peek().begin;
             assignEnd = begin + 2;
@@ -1057,7 +1381,7 @@ public class Decompiler {
           int breakTarget = breakTarget(cond.begin);
           boolean breakable = (breakTarget >= 1);
           if(breakable && code.op(breakTarget) == Op.JMP && breakTarget != cond.end) {
-            breakTarget += 1 + code.sBx(breakTarget);
+            breakTarget += 1 + code.offset(breakTarget);
           }
           if(breakable && breakTarget == cond.end && !cond.isSet) {
             Block immediateEnclosing = enclosingBlock(cond.begin);
@@ -1066,7 +1390,7 @@ public class Decompiler {
             if(immediateEnclosing == breakableEnclosing) loopstart--;
             boolean foundBreak = false;
             for(int iline = loopstart; iline >= Math.max(cond.begin, immediateEnclosing.begin); iline--) {
-              if(code.op(iline) == Op.JMP && iline + 1 + code.sBx(iline) == breakTarget) {
+              if(code.op(iline) == Op.JMP && iline + 1 + code.offset(iline) == breakTarget) {
                 cond.end = iline;
                 foundBreak = true;
                 break;
@@ -1080,7 +1404,7 @@ public class Decompiler {
           /* A branch has a tail if the instruction just before the end target is JMP */
           boolean hasTail = cond.end >= 2 && code.op(cond.end - 1) == Op.JMP;
           /* This is the target of the tail JMP */
-          int tail = hasTail ? cond.end + code.sBx(cond.end - 1) : -1;
+          int tail = hasTail ? cond.end + code.offset(cond.end - 1) : -1;
           int originalTail = tail;
           Block enclosing = enclosingUnprotectedBlock(cond.begin);
           /* Checking enclosing unprotected block to undo JMP redirects. */
@@ -1091,7 +1415,7 @@ public class Decompiler {
             if(enclosing.getLoopback() == cond.end) {
               cond.end = enclosing.end - 1;
               hasTail = cond.end >= 2 && code.op(cond.end - 1) == Op.JMP;
-              tail = hasTail ? cond.end + code.sBx(cond.end - 1) : -1;
+              tail = hasTail ? cond.end + code.offset(cond.end - 1) : -1;
             }
             if(hasTail && enclosing.getLoopback() == tail) {
               tail = enclosing.end - 1;
@@ -1099,14 +1423,14 @@ public class Decompiler {
           }
           if(cond.isSet) {
             boolean empty = cond.begin == cond.end;
-            if(code.op(cond.begin) == Op.JMP && code.sBx(cond.begin) == 2 && code.op(cond.begin + 1) == Op.LOADBOOL && code.C(cond.begin + 1) != 0) {
+            if(code.op(cond.begin) == Op.JMP && code.offset(cond.begin) == 2 && code.isLoadBoolSkip(cond.begin + 1)) {
               empty = true;
             }
             blocks.add(new SetBlock(function, cond, cond.setTarget, line, cond.begin, cond.end, empty, r));
-          } else if(code.op(cond.begin) == Op.LOADBOOL && code.C(cond.begin) != 0) {
+          } else if(code.isLoadBoolSkip(cond.begin)) {
             int begin = cond.begin;
             int target = code.A(begin);
-            if(code.B(begin) == 0) {
+            if(!code.loadBoolValue(begin)) {
               cond = cond.invert();
             }
             blocks.add(new CompareBlock(function, begin, begin + 2, target, cond));
@@ -1118,11 +1442,10 @@ public class Decompiler {
               blocks.add(new RepeatBlock(function, cond, r));
             }
           } else if(hasTail) {
-            Op endOp = code.op(cond.end - 2);
-            boolean isEndCondJump = endOp == Op.EQ || endOp == Op.LE || endOp == Op.LT || endOp == Op.TEST || endOp == Op.TESTSET || endOp == Op.TEST50;
+            boolean isEndCondJump = isConditionalOp(code.op(cond.end - 2));
             if(tail > cond.end || (tail == cond.end && !isEndCondJump)) {
               Op op = code.op(tail - 1);
-              int sbx = code.sBx(tail - 1);
+              int sbx = code.offset(tail - 1);
               int loopback2 = tail + sbx;
               boolean isBreakableLoopEnd = function.header.version.isBreakableLoopEnd(op);
               if(isBreakableLoopEnd && loopback2 <= cond.begin && !(isBreak[tail - 1] && !syntheticBreak[tail - 1])) {
@@ -1199,7 +1522,7 @@ public class Decompiler {
         boolean needsDoEnd = true;
         for(Block block : blocks) {
           if(block.contains(decl.begin)) {
-            if(block.scopeEnd() == decl.end) {
+            if(scopeEndMatches(block, decl.end)) {
               needsDoEnd = false;
               break;
             }
@@ -1226,6 +1549,70 @@ public class Decompiler {
     Collections.sort(blocks);
     backup = null;
     return outer;
+  }
+  
+  /**
+   * The first line of the set-up code of the loop whose prep instruction
+   * (FORPREP, TFORPREP, or the entry JMP of a 5.2/5.3 generic for) is at
+   * {@code prepLine}: the run of instructions before it that only write
+   * registers at or above the loop base {@code base}. Those loads compute
+   * the loop header's values, so writes they make to a register that also
+   * holds a longer-lived variable (a stripped function's captured register
+   * reused as loop state) are not assignments to that variable.
+   */
+  private int loopSetupStart(int prepLine, int base) {
+    int line = prepLine;
+    while(line - 1 >= 1 && code.writesOnlyAtOrAbove(line - 1, base)) {
+      line--;
+    }
+    return line;
+  }
+  
+  /** Whether the opcode is a conditional skip (always followed by a JMP). */
+  private static boolean isConditionalOp(Op op) {
+    if(op == null) return false;
+    switch(op) {
+      case EQ:
+      case LT:
+      case LE:
+      case TEST:
+      case TESTSET:
+      case TEST50:
+      case EQK:
+      case EQI:
+      case LTI:
+      case LEI:
+      case GTI:
+      case GEI:
+        return true;
+      default:
+        return false;
+    }
+  }
+  
+  /**
+   * Whether a declaration ending at {@code end} is scoped by {@code block}.
+   * A block whose captured locals must be closed ends with a CLOSE (5.0/5.1,
+   * 5.4) or a close-JMP (5.2/5.3: JMP with A != 0 to the next instruction);
+   * luac retires the locals just before emitting it, so their debug scope
+   * stops one line short of the block's.
+   */
+  private boolean scopeEndMatches(Block block, int end) {
+    int se = block.scopeEnd();
+    if(se == end) return true;
+    if(se - 1 == end && se >= 1 && se <= length) {
+      Op op = code.op(se);
+      if(op == Op.CLOSE) return true;
+      if(closeJump && op == Op.JMP && code.A(se) != 0) return true;
+    }
+    // A 5.2/5.3 repeat-until whose body has captured locals: the exit path's
+    // no-op close-JMP sits just after the loop, and the locals' debug scope
+    // extends through it.
+    if(se + 1 == end && closeJump && end >= 1 && end <= length && code.op(end) == Op.JMP
+        && code.A(end) != 0 && code.offset(end) == 0) {
+      return true;
+    }
+    return false;
   }
   
   private int breakTarget(int line) {
@@ -1319,6 +1706,54 @@ public class Decompiler {
   
   private static Stack<Branch> backup;
   
+  /**
+   * The target of the JMP that follows a conditional at {@code jmpLine}.
+   *
+   * Sees through the exit fix-up luac 5.4 emits for a repeat-until whose
+   * body has captured locals (lparser.c repeatstat): instead of the
+   * condition jumping straight back to the loop start, the layout is
+   * <pre>
+   *   cond; JMP -> L2          -- repeat (condition false)
+   *   CLOSE; JMP -> exit       -- fall through: leave the loop
+   *   L2: CLOSE; JMP -> start  -- close the body's upvalues, then repeat
+   * </pre>
+   * Reporting the loop start as the condition's target lets the ordinary
+   * backward-jump rule build the RepeatBlock; the two JMPs of the fix-up are
+   * then skipped so they are not mistaken for a break and an infinite loop.
+   */
+  private int conditionTarget(int jmpLine) {
+    int tline = jmpLine + 1 + code.offset(jmpLine);
+    if(kflag && tline >= 3 && tline + 1 <= length
+        && code.op(tline) == Op.CLOSE
+        && code.op(tline + 1) == Op.JMP && code.offset(tline + 1) < 0
+        && code.op(tline - 1) == Op.JMP && code.offset(tline - 1) == 2
+        && code.op(tline - 2) == Op.CLOSE) {
+      skip[tline - 1] = true;
+      skip[tline + 1] = true;
+      return tline + 2 + code.offset(tline + 1);
+    }
+    return tline;
+  }
+  
+  /**
+   * Pushes a comparison node, first checking whether its jump lands on the
+   * boolean-materializing pair of a compare-and-set ({@code x = a < b}).
+   */
+  private void pushCompare(Stack<Branch> stack, Branch node) {
+    stack.push(node);
+    if(node.end >= 1 && node.end <= length && code.isLoadBool(node.end)) {
+      if(code.isLoadBoolSkip(node.end)) {
+        node.isCompareSet = true;
+        node.setTarget = code.A(node.end);
+      } else if(node.end - 1 >= 1 && code.isLoadBool(node.end - 1)) {
+        if(code.isLoadBoolSkip(node.end - 1)) {
+          node.isCompareSet = true;
+          node.setTarget = code.A(node.end);
+        }
+      }
+    }
+  }
+  
   public Branch popCondition(Stack<Branch> stack) {
     Branch branch = stack.pop();
     if(backup != null) backup.push(branch);
@@ -1327,7 +1762,7 @@ public class Decompiler {
     }
     int begin = branch.begin;
     if(code.op(branch.begin) == Op.JMP) {
-      begin += 1 + code.sBx(branch.begin);
+      begin += 1 + code.offset(branch.begin);
     }
     while(!stack.isEmpty()) {
       Branch next = stack.peek();
@@ -1354,7 +1789,7 @@ public class Decompiler {
   public Branch popCompareSetCondition(Stack<Branch> stack, int assignEnd, int target) {
     Branch top = stack.pop();
     boolean invert = false;
-    if(code.B(top.begin) == 0) invert = true;//top = top.invert();
+    if(!code.loadBoolValue(top.begin)) invert = true;//top = top.invert();
     top.begin = assignEnd;
     top.end = assignEnd;
     stack.push(top);
@@ -1367,14 +1802,14 @@ public class Decompiler {
   
   private int _adjustLine(int line, int target) {
     int testline = line;
-    while(testline >= 1 && code.op(testline) == Op.LOADBOOL && (target == -1 || code.A(testline) == target)) {
+    while(testline >= 1 && code.isLoadBool(testline) && (target == -1 || code.A(testline) == target)) {
       testline--;
     }
     if(testline == line) {
       return testline;
     }
     testline++;
-    if(code.C(testline) != 0) {
+    if(code.isLoadBoolSkip(testline)) {
       return testline + 2;
     } else {
       return testline + 1;
@@ -1404,8 +1839,8 @@ public class Decompiler {
       //System.err.println("_helper_popSetCondition; next end:   " + next.end);
       boolean ninvert;
       int nend = next.end;
-      if(code.op(nend) == Op.LOADBOOL && (target == -1 || code.A(nend) == target)) {
-        ninvert = code.B(nend) != 0;
+      if(nend >= 1 && nend <= length && code.isLoadBool(nend) && (target == -1 || code.A(nend) == target)) {
+        ninvert = code.loadBoolValue(nend);
         nend = _adjustLine(nend, target);
       } else if(next instanceof TestSetNode) {
         TestSetNode node = (TestSetNode) next;
@@ -1463,13 +1898,34 @@ public class Decompiler {
     switch(code.op(line)) {
       case MOVE:
       case LOADK:
+      case LOADKX:
+      case LOADI:
+      case LOADF:
       case LOADBOOL:
+      case LOADFALSE:
+      case LFALSESKIP:
+      case LOADTRUE:
       case GETUPVAL:
       case GETTABUP:
       case GETGLOBAL:
       case GETTABLE:
+      case GETI:
+      case GETFIELD:
       case NEWTABLE:
       case NEWTABLE50:
+      case ADDI:
+      case ADDK:
+      case SUBK:
+      case MULK:
+      case MODK:
+      case POWK:
+      case DIVK:
+      case IDIVK:
+      case BANDK:
+      case BORK:
+      case BXORK:
+      case SHRI:
+      case SHLI:
       case ADD:
       case SUB:
       case MUL:
@@ -1500,27 +1956,43 @@ public class Decompiler {
       case SETUPVAL:
       case SETTABUP:
       case SETTABLE:
+      case SETI:
+      case SETFIELD:
       case JMP:
       case TAILCALL:
       case RETURN:
+      case RETURN0:
+      case RETURN1:
       case FORLOOP:
       case FORPREP:
       case TFORPREP:
       case TFORCALL:
       case TFORLOOP:
       case CLOSE:
+      case TBC:
         return true;
       case SELF:
         return r.isLocal(code.A(line), line) || r.isLocal(code.A(line) + 1, line);
       case EQ:
       case LT:
       case LE:
+      case EQK:
+      case EQI:
+      case LTI:
+      case LEI:
+      case GTI:
+      case GEI:
       case TEST:
       case TESTSET:
       case TEST50:
       case SETLIST:
       case SETLISTO:
       case SETLIST50:
+      case MMBIN:
+      case MMBINI:
+      case MMBINK:
+      case EXTRAARG:
+      case VARARGPREP:
         return false;
       case CALL: {
         int a = code.A(line);
@@ -1538,7 +2010,7 @@ public class Decompiler {
       }
       case VARARG: {
         int a = code.A(line);
-        int b = code.B(line);
+        int b = kflag ? code.C(line) : code.B(line);
         if(b == 0) b = registers - a + 1;
         for(int register = a; register < a + b - 1; register++) {
           if(r.isLocal(register, line)) {
@@ -1560,13 +2032,34 @@ public class Decompiler {
     switch(code.op(line)) {
       case MOVE:
       case LOADK:
+      case LOADKX:
+      case LOADI:
+      case LOADF:
       case LOADBOOL:
+      case LOADFALSE:
+      case LFALSESKIP:
+      case LOADTRUE:
       case GETUPVAL:
       case GETTABUP:
       case GETGLOBAL:
       case GETTABLE:
+      case GETI:
+      case GETFIELD:
       case NEWTABLE:
       case NEWTABLE50:
+      case ADDI:
+      case ADDK:
+      case SUBK:
+      case MULK:
+      case MODK:
+      case POWK:
+      case DIVK:
+      case IDIVK:
+      case BANDK:
+      case BORK:
+      case BXORK:
+      case SHRI:
+      case SHLI:
       case ADD:
       case SUB:
       case MUL:
@@ -1596,25 +2089,43 @@ public class Decompiler {
       case SETUPVAL:
       case SETTABUP:
       case SETTABLE:
+      case SETI:
+      case SETFIELD:
       case JMP:
       case TAILCALL:
       case RETURN:
+      case RETURN0:
+      case RETURN1:
       case FORLOOP:
       case FORPREP:
+      case TFORPREP:
       case TFORCALL:
       case TFORLOOP:
       case CLOSE:
+      case TBC:
         return -1;
       case SELF:
         return -1;
       case EQ:
       case LT:
       case LE:
+      case EQK:
+      case EQI:
+      case LTI:
+      case LEI:
+      case GTI:
+      case GEI:
       case TEST:
       case TESTSET:
+      case TEST50:
       case SETLIST:
       case SETLIST50:
       case SETLISTO:
+      case MMBIN:
+      case MMBINI:
+      case MMBINK:
+      case EXTRAARG:
+      case VARARGPREP:
         return -1;
       case CALL: {
         if(code.C(line) == 2) {
@@ -1624,8 +2135,8 @@ public class Decompiler {
         }
       }
       case VARARG: {
-        if(code.C(line) == 2) {
-          return code.B(line);
+        if((kflag ? code.C(line) : code.B(line)) == 2) {
+          return code.A(line);
         } else {
           return -1;
         }

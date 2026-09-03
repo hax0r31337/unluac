@@ -248,7 +248,7 @@ public class Constant {
   }
   
   public boolean isInteger() {
-    return number.value() == Math.round(number.value());
+    return !number.isFloat() && number.value() == Math.round(number.value());
   }
   
   public int asInteger() {

@@ -47,15 +47,29 @@ jar {
     }
 }
 
-// Round-trip regression suite (PLAN.md Phase 0): compiles test/lua/ with the
-// system luac5.1/luac5.3, decompiles, and verifies the result. Known failures
-// live in test/expected-fail.txt.
+// The compilers used by the round-trip tasks are looked up by name
+// (luac5.1, luac5.3, luac5.4) on the PATH, overridable with -D<name>=<path>.
+// A luac built from the in-tree Lua 5.4 sources takes precedence for 5.4 so
+// the suite exercises exactly that compiler.
+def luacProperties() {
+    def props = System.properties.findAll { it.key.toString().startsWith('luac') }
+    def luac54 = file("$projectDir/bin/lua-5.4.8/luac")
+    if(!props.containsKey('luac5.4') && luac54.isFile()) {
+        props['luac5.4'] = luac54.absolutePath
+    }
+    return props
+}
+
+// Round-trip regression suite (PLAN.md Phase 0): compiles test/lua/ with
+// luac5.1/luac5.3/luac5.4, decompiles, and verifies the result. Known
+// failures live in test/expected-fail.txt.
 tasks.register('roundtrip', JavaExec) {
     description = 'Runs the decompiler round-trip regression suite against test/lua.'
     group = 'verification'
     classpath = sourceSets.main.runtimeClasspath
     mainClass = 'unluac.test.RoundTrip'
     systemProperties(System.properties.findAll { it.key.toString().startsWith('unluac.') })
+    systemProperties(luacProperties())
     workingDir = projectDir
     outputs.upToDateWhen { false }
 }
@@ -80,6 +94,7 @@ tasks.register('roundtripExternal', JavaExec) {
     classpath = sourceSets.main.runtimeClasspath
     mainClass = 'unluac.test.ExternalRoundTrip'
     systemProperties(System.properties.findAll { it.key.toString().startsWith('unluac.') })
+    systemProperties(luacProperties())
     workingDir = projectDir
     onlyIf { project.hasProperty('corpus') }
     args = project.hasProperty('corpus') ? [project.property('corpus').toString()] : []

@@ -13,6 +13,10 @@ public abstract class LConstantType extends BObjectType<LObject> {
     return new LConstantType53();
   }
   
+  public static LConstantType54 getType54() {
+    return new LConstantType54();
+  }
+  
 }
 
 class LConstantType50 extends LConstantType {
@@ -101,6 +105,65 @@ class LConstantType53 extends LConstantType {
         return header.string.parse(buffer, header);
       default:
         throw new IllegalStateException();
+    }
+  }
+  
+}
+
+/**
+ * Lua 5.4 constant tags (lobject.h variant tags): the integer/float tag values
+ * are the reverse of Lua 5.3's, and booleans carry their value in the tag.
+ */
+class LConstantType54 extends LConstantType {
+
+  @Override
+  public LObject parse(ByteBuffer buffer, BHeader header) {
+    int type = 0xFF & buffer.get();
+    if(header.debug) {
+      System.out.print("-- parsing <constant>, type is ");
+      switch(type) {
+        case 0:
+          System.out.println("<nil>");
+          break;
+        case 1:
+          System.out.println("<false>");
+          break;
+        case 0x11:
+          System.out.println("<true>");
+          break;
+        case 3:
+          System.out.println("<integer>");
+          break;
+        case 0x13:
+          System.out.println("<float>");
+          break;
+        case 4:
+          System.out.println("<short string>");
+          break;
+        case 0x14:
+          System.out.println("<long string>");
+          break;
+        default:
+          System.out.println("illegal " + type);
+          break;
+      }
+    }
+    switch(type) {
+      case 0:
+        return LNil.NIL;
+      case 1:
+        return LBoolean.LFALSE;
+      case 0x11:
+        return LBoolean.LTRUE;
+      case 3:
+        return header.linteger.parse(buffer, header);
+      case 0x13:
+        return header.lfloat.parse(buffer, header);
+      case 4:
+      case 0x14:
+        return header.string.parse(buffer, header);
+      default:
+        throw new IllegalStateException("The input chunk contains a constant with an unrecognized type: " + type);
     }
   }
   

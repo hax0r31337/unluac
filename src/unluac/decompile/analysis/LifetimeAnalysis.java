@@ -64,6 +64,12 @@ public class LifetimeAnalysis {
     public int activityLimit;
     public final List<Integer> defs = new ArrayList<Integer>();
     public final List<Integer> uses = new ArrayList<Integer>();
+    /** Use flags parallel to {@link #uses}. */
+    final List<Integer> useFlagList = new ArrayList<Integer>();
+    /** For a chain defined by a NEWTABLE: the last line of the constructor's
+     * own entry stores (the definition line when there are none). The local
+     * only comes into scope after it, as with debug info. */
+    public int constructorEnd = -1;
 
     @Override
     public String toString() {
@@ -88,6 +94,11 @@ public class LifetimeAnalysis {
   // inlinable (never a named local) even though a multi-result call produces
   // it -- otherwise a dead `do local f,s,c = pairs(t) end` block leaks out.
   private static final int USE_LOOPSETUP = 4;
+  // The table operand of a store (SETTABLE/SETI/SETFIELD/SETLIST). When the
+  // table is a fresh NEWTABLE, such stores are the constructor's own entries
+  // rather than reads of a variable: the constructor must stay inlinable so
+  // `{x = 1}` is not split into `local t = {}; t.x = 1`.
+  private static final int USE_STORE = 8;
 
   private final LFunction function;
   private final Code code;
@@ -98,6 +109,11 @@ public class LifetimeAnalysis {
   private final int paramCount;
   private final Op tforTarget;
   private final boolean oldLoadNil;
+  /** Lua 5.4 operand encoding (k flag, immediates, dedicated K opcodes). */
+  private final boolean kflag;
+  private final int tforInternal;
+  /** Lua 5.2/5.3: upvalues are closed by a JMP whose A is the level + 1. */
+  private final boolean closeJump;
 
   // Per line: registers defined/used and parallel flags.
   private final int[][] defRegs;
@@ -117,6 +133,9 @@ public class LifetimeAnalysis {
 
   private final boolean[] capturedRegister;
 
+  // Chain of each (register, web root), for lookups during range computation.
+  private Chain[][] chainOf;
+
   public static List<Chain> analyze(LFunction function, Code code, ControlFlowGraph cfg) {
     return new LifetimeAnalysis(function, code, cfg).run();
   }
@@ -133,6 +152,9 @@ public class LifetimeAnalysis {
         + ((version.usesImplicitArgRegister() && (function.vararg & 1) != 0) ? 1 : 0);
     this.tforTarget = version.getTForTarget();
     this.oldLoadNil = version.usesOldLoadNilEncoding();
+    this.kflag = version.usesConstantFlag();
+    this.tforInternal = version.getTForInternalRegisters();
+    this.closeJump = version.usesCloseJump();
     this.defRegs = new int[length + 1][];
     this.defFlags = new int[length + 1][];
     this.useRegs = new int[length + 1][];
@@ -201,6 +223,31 @@ public class LifetimeAnalysis {
     if(!f.isConstant(operand)) use(operand, flag);
   }
 
+  /** An RK(C) operand: a register unless flagged as a constant. */
+  private void useRK(int line, int operand, int flag) {
+    if(kflag) {
+      if(code.k(line) == 0) use(operand, flag);
+    } else {
+      useK(operand, flag);
+    }
+  }
+
+  /** An operand that is RK before 5.4 and a plain register in 5.4. */
+  private void useR(int operand, int flag) {
+    if(kflag) {
+      use(operand, flag);
+    } else {
+      useK(operand, flag);
+    }
+  }
+
+  /** An operand that is RK before 5.4 and a constant index in 5.4. */
+  private void useKOnly(int operand, int flag) {
+    if(!kflag) {
+      useK(operand, flag);
+    }
+  }
+
   private void capture(int register) {
     use(register, USE_CAPTURE);
     if(register >= 0 && register < registers) {
@@ -235,6 +282,8 @@ public class LifetimeAnalysis {
         break;
       case LOADK:
       case LOADKX:
+      case LOADI:
+      case LOADF:
       case GETUPVAL:
       case GETGLOBAL:
       case NEWTABLE:
@@ -242,6 +291,9 @@ public class LifetimeAnalysis {
         def(A, 0);
         break;
       case LOADBOOL:
+      case LOADFALSE:
+      case LFALSESKIP:
+      case LOADTRUE:
         def(A, isCompareSetLoadBool(line) ? DEF_SET : 0);
         break;
       case LOADNIL: {
@@ -253,31 +305,41 @@ public class LifetimeAnalysis {
       }
       case GETTABUP:
         def(A, 0);
-        useK(C, 0);
+        useKOnly(C, 0);
         break;
       case GETTABLE:
         def(A, 0);
         use(B, 0);
-        useK(C, 0);
+        useR(C, 0);
+        break;
+      case GETI:
+      case GETFIELD:
+        def(A, 0);
+        use(B, 0);
         break;
       case SETUPVAL:
       case SETGLOBAL:
         use(A, 0);
         break;
       case SETTABUP:
-        useK(B, 0);
-        useK(C, 0);
+        useKOnly(B, 0);
+        useRK(line, C, 0);
         break;
       case SETTABLE:
-        use(A, 0);
-        useK(B, 0);
-        useK(C, 0);
+        use(A, USE_STORE);
+        useR(B, 0);
+        useRK(line, C, 0);
+        break;
+      case SETI:
+      case SETFIELD:
+        use(A, USE_STORE);
+        useRK(line, C, 0);
         break;
       case SELF:
         def(A, 0);
         def(A + 1, 0);
         use(B, 0);
-        useK(C, 0);
+        useRK(line, C, 0);
         break;
       case ADD:
       case SUB:
@@ -292,8 +354,24 @@ public class LifetimeAnalysis {
       case SHL:
       case SHR:
         def(A, 0);
-        useK(B, 0);
-        useK(C, 0);
+        useR(B, 0);
+        useR(C, 0);
+        break;
+      case ADDI:
+      case ADDK:
+      case SUBK:
+      case MULK:
+      case MODK:
+      case POWK:
+      case DIVK:
+      case IDIVK:
+      case BANDK:
+      case BORK:
+      case BXORK:
+      case SHRI:
+      case SHLI:
+        def(A, 0);
+        use(B, 0);
         break;
       case UNM:
       case NOT:
@@ -302,19 +380,23 @@ public class LifetimeAnalysis {
         def(A, 0);
         use(B, 0);
         break;
-      case CONCAT:
+      case CONCAT: {
         def(A, 0);
-        for(int register = B; register <= C; register++) {
+        int first = kflag ? A : B;
+        int last = kflag ? A + B - 1 : C;
+        for(int register = first; register <= last; register++) {
           use(register, 0);
         }
         break;
+      }
       case JMP: {
         // A generic-for's iterator triple is consumed at loop entry: model the
         // reads at the entry JMP (mirroring setInternalLoopVariable), so the
         // triple's loads stay inlinable into the for statement. The in-loop
         // rereads by TFORLOOP/TFORCALL are loop bookkeeping, not chain uses.
-        int target = line + 1 + code.sBx(line);
-        if(target >= 1 && target <= length && code.op(target) == tforTarget && code.sBx(line) >= 0) {
+        // (5.4 has a dedicated TFORPREP for this; see below.)
+        int target = line + 1 + code.offset(line);
+        if(!kflag && target >= 1 && target <= length && code.op(target) == tforTarget && code.offset(line) >= 0) {
           int tA = code.A(target);
           use(tA, USE_LOOPSETUP);
           use(tA + 1, USE_LOOPSETUP);
@@ -325,8 +407,21 @@ public class LifetimeAnalysis {
       case EQ:
       case LT:
       case LE:
-        useK(B, 0);
-        useK(C, 0);
+        if(kflag) {
+          use(A, 0);
+          use(B, 0);
+        } else {
+          useK(B, 0);
+          useK(C, 0);
+        }
+        break;
+      case EQK:
+      case EQI:
+      case LTI:
+      case LEI:
+      case GTI:
+      case GEI:
+        use(A, 0);
         break;
       case TEST:
         use(A, 0);
@@ -388,6 +483,11 @@ public class LifetimeAnalysis {
         }
         break;
       }
+      case RETURN0:
+        break;
+      case RETURN1:
+        use(A, 0);
+        break;
       case FORPREP:
         // The loop consumes init/limit/step here; the control register writes
         // (here and at FORLOOP) are loop bookkeeping.
@@ -401,18 +501,21 @@ public class LifetimeAnalysis {
         def(A + 3, DEF_LOOP);
         break;
       case TFORPREP:
-        // Lua 5.0: jumps to its TFORLOOP; the loop state is consumed there.
-        use(A, USE_LOOPSETUP);
-        use(A + 1, USE_LOOPSETUP);
-        use(A + 2, USE_LOOPSETUP);
+        // Lua 5.0: jumps to its TFORLOOP; Lua 5.4: jumps to its TFORCALL.
+        // Either way the loop state is consumed here.
+        for(int i = 0; i < (kflag ? tforInternal : 3); i++) {
+          use(A + i, USE_LOOPSETUP);
+        }
         break;
       case TFORCALL:
         for(int index = 1; index <= C; index++) {
-          def(A + 2 + index, DEF_LOOP);
+          def(A + tforInternal - 1 + index, DEF_LOOP);
         }
         break;
       case TFORLOOP:
-        if(tforTarget == Op.TFORCALL) {
+        if(kflag) {
+          def(A + 2, DEF_LOOP); // 5.4: refreshes the control variable
+        } else if(tforTarget == Op.TFORCALL) {
           def(A, DEF_LOOP); // 5.2/5.3 back-jump form
         } else {
           for(int index = 1; index <= C; index++) {
@@ -421,7 +524,7 @@ public class LifetimeAnalysis {
         }
         break;
       case SETLIST: {
-        use(A, 0);
+        use(A, USE_STORE);
         if(B == 0) {
           for(int register = A + 1; register < registers; register++) {
             use(register, USE_OPEN);
@@ -435,7 +538,7 @@ public class LifetimeAnalysis {
       }
       case SETLIST50:
       case SETLISTO: {
-        use(A, 0);
+        use(A, USE_STORE);
         int n = code.Bx(line) % 32;
         int last = code.op(line) == Op.SETLISTO ? registers - 1 : A + n + 1;
         for(int register = A + 1; register <= last; register++) {
@@ -444,14 +547,15 @@ public class LifetimeAnalysis {
         break;
       }
       case VARARG: {
-        if(B == 0) {
+        int count = kflag ? C : B;
+        if(count == 0) {
           for(int register = A; register < registers; register++) {
             def(register, DEF_OPEN);
           }
-        } else if(B == 2) {
+        } else if(count == 2) {
           def(A, 0);
         } else {
-          for(int register = A; register <= A + B - 2; register++) {
+          for(int register = A; register <= A + count - 2; register++) {
             def(register, DEF_MULTI);
           }
         }
@@ -481,19 +585,24 @@ public class LifetimeAnalysis {
         break;
       }
       case CLOSE:
+      case TBC:
       case EXTRAARG:
+      case MMBIN:
+      case MMBINI:
+      case MMBINK:
+      case VARARGPREP:
         break;
       default:
         break;
     }
   }
 
-  /** A LOADBOOL that is part of a compare-set pair (the boolean materialization
-   * of a comparison): either it skips (C != 0) or its neighbor does. */
+  /** A boolean load that is part of a compare-set pair (the boolean
+   * materialization of a comparison): either it skips or its neighbor does. */
   private boolean isCompareSetLoadBool(int line) {
-    if(code.C(line) != 0) return true;
-    if(line > 1 && code.op(line - 1) == Op.LOADBOOL && code.C(line - 1) != 0) return true;
-    if(line < length && code.op(line + 1) == Op.LOADBOOL && code.C(line + 1) != 0) return true;
+    if(code.isLoadBoolSkip(line)) return true;
+    if(line > 1 && code.isLoadBoolSkip(line - 1)) return true;
+    if(line < length && code.isLoadBoolSkip(line + 1)) return true;
     return false;
   }
 
@@ -673,6 +782,11 @@ public class LifetimeAnalysis {
           for(int register : defRegs[pline]) {
             if(pending[register]) contributes = true;
           }
+          // A store into a pending table is that table's constructor being
+          // filled: part of the same expression, not a statement boundary.
+          if(!contributes && code.isTableStore(pline) && pending[code.A(pline)]) {
+            contributes = true;
+          }
           if(!contributes) break;
           for(int register : defRegs[pline]) {
             if(pending[register]) {
@@ -721,15 +835,20 @@ public class LifetimeAnalysis {
 
   private List<Chain> buildChains() {
     List<Chain> chains = new ArrayList<Chain>();
+    chainOf = new Chain[registers][];
+    int[] closeLevel = findCloseLevels();
     for(int register = 0; register < registers; register++) {
-      // Parameters and captured registers keep a single whole-register chain.
-      if(register < paramCount || capturedRegister[register]) {
+      // Parameters keep a single whole-register chain.
+      if(register < paramCount) {
         for(int site = 1; site < defLines[register].length; site++) {
           union(register, 0, site);
         }
+      } else if(capturedRegister[register]) {
+        unionCapturedRegions(register, closeLevel);
       }
       int siteCount = defLines[register].length;
       Chain[] byRoot = new Chain[siteCount];
+      chainOf[register] = byRoot;
       boolean[] nonLoopSetupUse = new boolean[siteCount];
       boolean[] anyLoopSetupUse = new boolean[siteCount];
       for(int site = 0; site < siteCount; site++) {
@@ -750,6 +869,10 @@ public class LifetimeAnalysis {
           if(regs[i] == register) {
             int root = find(register, webAtUse[line][i]);
             byRoot[root].uses.add(line);
+            byRoot[root].useFlagList.add(useFlags[line][i]);
+            if((useFlags[line][i] & USE_CAPTURE) != 0) {
+              byRoot[root].captured = true;
+            }
             if((useFlags[line][i] & USE_LOOPSETUP) != 0) {
               anyLoopSetupUse[root] = true;
             } else {
@@ -773,7 +896,6 @@ public class LifetimeAnalysis {
   }
 
   private void classify(Chain chain, int register, int root) {
-    chain.captured = capturedRegister[register];
     if(register < paramCount) {
       chain.kind = Chain.PARAM;
       return;
@@ -814,7 +936,7 @@ public class LifetimeAnalysis {
       chain.entryFallback = true;
       return;
     }
-    int reads = chain.uses.size();
+    int reads = readCount(chain);
     if((flags & DEF_SET) != 0) {
       // A TESTSET/compare-set group writes its target from several branch
       // arms that merge at the consumer; branch structure machinery (SetBlock
@@ -838,6 +960,183 @@ public class LifetimeAnalysis {
       return;
     }
     chain.kind = Chain.TEMP;
+  }
+
+  /**
+   * Per line, the lowest register whose upvalue is closed there at a block
+   * end, or -1: CLOSE A (5.0/5.1, 5.4), or a 5.2/5.3 close-JMP (A != 0, A - 1
+   * being the level) that does not leave the block (offset <= 0: the no-op
+   * JMP at a block end or a loop's back jump). A close that jumps out --
+   * 5.0/5.1 CLOSE followed by a forward JMP, a 5.2/5.3 forward close-JMP,
+   * i.e. a break -- is not a scope boundary for the code that follows it.
+   */
+  private int[] findCloseLevels() {
+    int[] level = new int[length + 1];
+    java.util.Arrays.fill(level, -1);
+    for(int line = 1; line <= length; line++) {
+      Op op = code.op(line);
+      if(op == Op.CLOSE) {
+        if(line + 1 <= length && code.op(line + 1) == Op.JMP && code.offset(line + 1) > 0) continue;
+        level[line] = code.A(line);
+      } else if(closeJump && op == Op.JMP && code.A(line) != 0 && code.offset(line) <= 0) {
+        level[line] = code.A(line) - 1;
+      }
+    }
+    return level;
+  }
+
+  /**
+   * Joins the ordinary definitions of a captured register into one web per
+   * scope region. A closure observes the register by reference, so every
+   * write while the captured local is alive is the same variable -- but the
+   * bytecode says where that life ends: luac closes the register's upvalue
+   * (CLOSE / close-JMP, see {@link #findCloseLevels}) when the block declaring
+   * the local ends, and only reuses the register afterwards. Regions are the
+   * stretches between such closes; the defs of a region containing a capture
+   * are unioned, other regions keep their ordinary use-based webs (so the
+   * register's later, unrelated temporaries stay inlinable). For-loop
+   * bookkeeping writes stay separate LOOP chains: the loop machinery owns
+   * them, and folding them in would turn the variable into loop scratch.
+   */
+  private void unionCapturedRegions(int register, int[] closeLevel) {
+    int[] region = new int[length + 1];
+    int current = 0;
+    for(int line = 1; line <= length; line++) {
+      region[line] = current;
+      if(closeLevel[line] >= 0 && closeLevel[line] <= register) current++;
+    }
+    // Per region, the webs (as of the use-based joins) that reach a capture.
+    java.util.Set<Integer>[] captureWebs = newSetArray(current + 1);
+    for(int line = 1; line <= length; line++) {
+      int[] regs = useRegs[line];
+      for(int i = 0; i < regs.length; i++) {
+        if(regs[i] == register && (useFlags[line][i] & USE_CAPTURE) != 0) {
+          captureWebs[region[line]].add(find(register, webAtUse[line][i]));
+        }
+      }
+    }
+    // The captured local exists from its first reaching definition onwards;
+    // earlier defs in the region are temporaries that died before it was
+    // declared (their values never reach the closure), so they stay apart.
+    int[] firstCapturedLine = new int[current + 1];
+    java.util.Arrays.fill(firstCapturedLine, Integer.MAX_VALUE);
+    for(int site = 1; site < defLines[register].length; site++) {
+      if((defSiteFlags[register][site] & DEF_LOOP) != 0) continue;
+      int line = defLines[register][site];
+      int r = region[line];
+      if(captureWebs[r].contains(find(register, site))) {
+        firstCapturedLine[r] = Math.min(firstCapturedLine[r], line);
+      }
+    }
+    int[] firstSite = new int[current + 1];
+    java.util.Arrays.fill(firstSite, -1);
+    for(int site = 1; site < defLines[register].length; site++) {
+      if((defSiteFlags[register][site] & DEF_LOOP) != 0) continue;
+      int line = defLines[register][site];
+      int r = region[line];
+      if(captureWebs[r].isEmpty() || line < firstCapturedLine[r]) continue;
+      if(firstSite[r] < 0) {
+        firstSite[r] = site;
+      } else {
+        union(register, firstSite[r], site);
+      }
+    }
+  }
+
+  @SuppressWarnings("unchecked")
+  private static java.util.Set<Integer>[] newSetArray(int size) {
+    java.util.Set<Integer>[] sets = new java.util.Set[size];
+    for(int i = 0; i < size; i++) {
+      sets[i] = new java.util.HashSet<Integer>();
+    }
+    return sets;
+  }
+
+  /**
+   * The chain's reads, not counting a table constructor's own entry stores:
+   * when the chain's single definition is a NEWTABLE, the SETTABLE/SETFIELD/
+   * SETLIST instructions writing into it are the constructor being filled,
+   * and the table is only read where it is finally consumed.
+   */
+  private int readCount(Chain chain) {
+    if(chain.constructorEnd < 0) {
+      chain.constructorEnd = findConstructorEnd(chain);
+    }
+    int reads = 0;
+    for(int i = 0; i < chain.uses.size(); i++) {
+      if((chain.useFlagList.get(i) & USE_STORE) != 0 && chain.uses.get(i) <= chain.constructorEnd) continue;
+      reads++;
+    }
+    return reads;
+  }
+
+  /**
+   * The last line of the table constructor that defines the chain, or the
+   * definition line if the chain is not a lone NEWTABLE. The constructor is
+   * the run of stores into the new table that directly follows it, with only
+   * the computation of their values (writes to higher registers) in between;
+   * a call for effect, a store elsewhere or a write to a lower register is
+   * another statement. luac's NEWTABLE size hints count exactly the
+   * constructor's entries, so the run also stops once they are used up --
+   * a later {@code t.x = v} on a hinted-full table is an assignment.
+   */
+  private int findConstructorEnd(Chain chain) {
+    if(chain.defs.size() != 1) return -1;
+    int def = chain.defs.get(0);
+    if(!isNewTable(def)) return def;
+    int capacity = tableCapacity(def);
+    int entries = 0;
+    int last = def;
+    for(int line = def + 1; line <= length; line++) {
+      if(cfg.isPhantom(line)) continue;
+      if(code.isTableStore(line) && code.A(line) == chain.register) {
+        entries += storeEntries(line);
+        if(entries > capacity) break;
+        last = line;
+      } else if(!code.writesOnlyAtOrAbove(line, chain.register + 1)) {
+        break;
+      }
+    }
+    return last;
+  }
+
+  /**
+   * Entries a store writes into its table: the array part of a SETLIST (an
+   * open, multiple-value SETLIST counts none) or one keyed entry.
+   */
+  private int storeEntries(int line) {
+    switch(code.op(line)) {
+      case SETLIST:
+        return code.B(line);
+      case SETLIST50:
+        return code.Bx(line) % 32 + 1;
+      case SETLISTO:
+        return 0;
+      default:
+        return 1;
+    }
+  }
+
+  /** The array + hash size hints of the NEWTABLE at {@code line}. */
+  private int tableCapacity(int line) {
+    int B = code.B(line);
+    int C = code.C(line);
+    if(code.op(line) == Op.NEWTABLE50) {
+      return unluac.decompile.Decompiler.fb2int50(B) + (1 << C);
+    } else if(kflag) {
+      int arraySize = C;
+      if(code.k(line) != 0 && line + 1 <= length) {
+        arraySize += code.Ax(line + 1) * 256;
+      }
+      return arraySize + (B == 0 ? 0 : 1 << (B - 1));
+    } else {
+      return unluac.decompile.Decompiler.fb2int(B) + unluac.decompile.Decompiler.fb2int(C);
+    }
+  }
+
+  private boolean isNewTable(int line) {
+    Op op = code.op(line);
+    return op == Op.NEWTABLE || op == Op.NEWTABLE50;
   }
 
   private boolean rootHasEntry(int register, int root) {
@@ -931,14 +1230,52 @@ public class LifetimeAnalysis {
         chain.activityLimit = outerScopeEnd;
         continue;
       }
+      // A table local comes into scope once its constructor is complete, so
+      // the constructor's own stores see the literal rather than the local
+      // (luac starts the debug scope there too).
+      if(chain.constructorEnd < 0) chain.constructorEnd = findConstructorEnd(chain);
+      if(chain.constructorEnd > chain.begin && chain.constructorEnd < last(chain)) {
+        chain.begin = chain.constructorEnd;
+      }
       int next = Integer.MAX_VALUE;
       for(Chain other : byRegister.get(chain.register)) {
         if(other == chain) continue;
         int firstOther = first(other);
         if(firstOther > chain.end) next = Math.min(next, firstOther);
       }
+      chain.end = Math.min(statementEnd(chain.end, next), outerScopeEnd);
       chain.activityLimit = next == Integer.MAX_VALUE ? outerScopeEnd : Math.min(next - 1, outerScopeEnd);
     }
+  }
+
+  /**
+   * The line where the statement containing {@code line} ends. A local's last
+   * use is often an operand load feeding a later instruction of the same
+   * statement -- the MOVE of a call argument, a table constructor value, an
+   * operand of a stored expression -- and the local must stay in scope
+   * through that consumer: a tight scope ending at the load would close its
+   * do..end before the statement that reads the variable. Follows the
+   * single-use temporaries defined here forward within the basic block, never
+   * reaching {@code limit} (the register's next activity).
+   */
+  private int statementEnd(int line, int limit) {
+    int cur = line;
+    while(cur >= 1 && cur <= length) {
+      int next = -1;
+      for(int register : defRegs[cur]) {
+        int site = defSiteAt(register, cur);
+        if(site < 0) continue;
+        Chain chain = chainOf[register][find(register, site)];
+        if(chain == null || chain.kind != Chain.TEMP || chain.uses.size() != 1) continue;
+        int use = chain.uses.get(0);
+        if(use > cur && use < limit && cfg.blockAt(use) == cfg.blockAt(cur)) {
+          next = Math.max(next, use);
+        }
+      }
+      if(next < 0) break;
+      cur = next;
+    }
+    return cur;
   }
 
   /** Whether some def line of the chain is a CLOSURE capturing the chain's

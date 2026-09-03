@@ -14,6 +14,7 @@ abstract public class LHeaderType extends BObjectType<LHeader> {
   public static final LHeaderType TYPE51 = new LHeaderType51();
   public static final LHeaderType TYPE52 = new LHeaderType52();
   public static final LHeaderType TYPE53 = new LHeaderType53();
+  public static final LHeaderType TYPE54 = new LHeaderType54();
   
   private static final byte[] luacTail = {
     0x19, (byte) 0x93, 0x0D, 0x0A, 0x1A, 0x0A,
@@ -45,11 +46,15 @@ abstract public class LHeaderType extends BObjectType<LHeader> {
     parse_main(buffer, header, s);
     LBooleanType bool = new LBooleanType();
     LLocalType local = new LLocalType();
-    LUpvalueType upvalue = new LUpvalueType();
+    LUpvalueType upvalue = createUpvalueType();
     return new LHeader(s.format, s.integer, s.sizeT, bool, s.number, s.linteger, s.lfloat, s.string, s.constant, local, upvalue, s.function, s.extractor);
   }
   
   abstract protected void parse_main(ByteBuffer buffer, BHeader header, LHeaderParseState s);
+  
+  protected LUpvalueType createUpvalueType() {
+    return new LUpvalueType();
+  }
   
   protected void parse_format(ByteBuffer buffer, BHeader header, LHeaderParseState s) {
     // 1 byte Lua "format"
@@ -278,3 +283,46 @@ class LHeaderType53 extends LHeaderType {
 }
 
 
+
+/**
+ * Lua 5.4 header: like 5.3 but without the int/size_t size bytes (both are
+ * dumped as varints), and with 3-byte upvalue descriptors.
+ */
+class LHeaderType54 extends LHeaderType53 {
+  
+  @Override
+  protected LUpvalueType createUpvalueType() {
+    return LUpvalueType.getType54();
+  }
+  
+  @Override
+  protected void parse_main(ByteBuffer buffer, BHeader header, LHeaderParseState s) {
+    parse_format(buffer, header, s);
+    parse_tail(buffer, header, s);
+    parse_instruction_size(buffer, header, s);
+    parse_integer_size(buffer, header, s);
+    parse_float_size(buffer, header, s);
+    s.integer = BIntegerType.getVarintType();
+    s.sizeT = new BSizeTType(s.integer);
+    byte[] endianness = new byte[s.lIntegerSize];
+    buffer.get(endianness);
+    if(endianness[0] == 0x78 && endianness[1] == 0x56) {
+      buffer.order(ByteOrder.LITTLE_ENDIAN);
+    } else if(endianness[s.lIntegerSize - 1] == 0x78 && endianness[s.lIntegerSize - 2] == 0x56) {
+      buffer.order(ByteOrder.BIG_ENDIAN);
+    } else {
+      throw new IllegalStateException("The input chunk reports an invalid endianness: " + Arrays.toString(endianness));
+    }
+    s.linteger = new LNumberType(s.lIntegerSize, true, LNumberType.NumberMode.MODE_INTEGER);
+    s.lfloat = new LNumberType(s.lFloatSize, false, LNumberType.NumberMode.MODE_FLOAT);
+    s.function = LFunctionType.TYPE54;
+    s.string = LStringType.getType54();
+    s.constant = LConstantType.getType54();
+    s.extractor = Code.Code54;
+    double floatcheck = s.lfloat.parse(buffer, header).value();
+    if(floatcheck != s.lfloat.convert(370.5)) {
+      throw new IllegalStateException("The input chunk is using an unrecognized floating point format: " + floatcheck);
+    }
+  }
+  
+}

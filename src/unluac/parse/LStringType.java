@@ -13,6 +13,10 @@ public abstract class LStringType extends BObjectType<LString> {
     return new LStringType53();
   }
   
+  public static LStringType54 getType54() {
+    return new LStringType54();
+  }
+  
   protected ThreadLocal<StringBuilder> b = new ThreadLocal<StringBuilder>() {
     
     @Override
@@ -56,6 +60,39 @@ class LStringType53 extends LStringType {
     } else {
       sizeT = new BSizeT(size);
     }
+    final StringBuilder b = this.b.get();
+    b.setLength(0);
+    sizeT.iterate(new Runnable() {
+      
+      boolean first = true;
+      
+      @Override
+      public void run() {
+        if(!first) {
+          b.append((char) (0xFF & buffer.get()));
+        } else {
+          first = false;
+        }
+      }
+      
+    });
+    b.append('\0');
+    String s = b.toString();
+    if(header.debug) {
+      System.out.println("-- parsed <string> \"" + s + "\"");
+    }
+    return new LString(sizeT, s);
+  }
+}
+
+/**
+ * Lua 5.4 strings: a varint holding the length plus one (0 encodes the NULL
+ * string), followed by the bytes without a terminating NUL.
+ */
+class LStringType54 extends LStringType {
+  @Override
+  public LString parse(final ByteBuffer buffer, BHeader header) {
+    BSizeT sizeT = header.sizeT.parse(buffer, header);
     final StringBuilder b = this.b.get();
     b.setLength(0);
     sizeT.iterate(new Runnable() {

@@ -10,6 +10,7 @@ public abstract class Version {
   public static final Version LUA51 = new Version51();
   public static final Version LUA52 = new Version52();
   public static final Version LUA53 = new Version53();
+  public static final Version LUA54 = new Version54();
   
   protected final int versionNumber;
   
@@ -36,6 +37,44 @@ public abstract class Version {
   }
 
   public abstract boolean usesOldLoadNilEncoding();
+  
+  /**
+   * Lua 5.4: JMP carries a 25-bit sJ, and FORPREP/FORLOOP/TFORPREP/TFORLOOP
+   * carry an unsigned Bx whose direction is fixed by the opcode. Earlier
+   * versions use a signed sBx everywhere; see {@link unluac.decompile.Code#offset}.
+   */
+  public boolean usesUnsignedLoopOffsets() {
+    return versionNumber >= 0x54;
+  }
+  
+  /**
+   * Lua 5.2/5.3: upvalues are closed by a JMP whose A field is the level
+   * plus one (no CLOSE opcode). Such a jump may transfer no control of its
+   * own: a no-op JMP at a block end, or one luac's jump-to-jump optimization
+   * merged into the loop's back jump that immediately follows it.
+   */
+  public boolean usesCloseJump() {
+    return versionNumber == 0x52 || versionNumber == 0x53;
+  }
+  
+  /**
+   * Lua 5.4: an RK(C) operand is a constant when the instruction's k flag is
+   * set, and the table/arithmetic opcodes that read constants have dedicated
+   * K/immediate forms. Earlier versions flag a constant operand by an index
+   * at or above the register limit (see {@link unluac.decompile.Function#isConstant}).
+   */
+  public boolean usesConstantFlag() {
+    return versionNumber >= 0x54;
+  }
+  
+  /**
+   * The number of hidden state registers a generic for-loop reserves before
+   * its declared variables: iterator, state and control, plus in Lua 5.4 the
+   * to-be-closed value.
+   */
+  public int getTForInternalRegisters() {
+    return versionNumber >= 0x54 ? 4 : 3;
+  }
   
   public abstract boolean usesInlineUpvalueDeclarations();
   
@@ -263,3 +302,56 @@ class Version53 extends Version {
   
 }
 
+
+class Version54 extends Version {
+  
+  Version54() {
+    super(0x54);
+  }
+  
+  @Override
+  public LHeaderType getLHeaderType() {
+    return LHeaderType.TYPE54;
+  }
+  
+  @Override
+  public int getOuterBlockScopeAdjustment() {
+    return 0;
+  }
+  
+  @Override
+  public boolean usesOldLoadNilEncoding() {
+    return false;
+  }
+  
+  @Override
+  public boolean usesInlineUpvalueDeclarations() {
+    return false;
+  }
+
+  @Override
+  public Op getTForTarget() {
+    return Op.TFORCALL;
+  }
+
+  @Override
+  public Op getForTarget() {
+    return null;
+  }
+
+  @Override
+  public boolean isBreakableLoopEnd(Op op) {
+    return op == Op.JMP || op == Op.FORLOOP || op == Op.TFORLOOP;
+  }
+  
+  @Override
+  public boolean isAllowedPreceedingSemicolon() {
+    return true;
+  }
+  
+  @Override
+  public boolean isEnvironmentTable(String name) {
+    return name.equals("_ENV");
+  }
+  
+}

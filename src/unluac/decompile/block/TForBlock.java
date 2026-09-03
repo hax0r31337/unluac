@@ -63,18 +63,30 @@ public class TForBlock extends Block {
     throw new IllegalStateException();
   }
 
+  /** Register of the first declared loop variable. */
+  private int explicitStart() {
+    if(function.header.version == Version.LUA50) {
+      return register + 2;
+    }
+    return register + function.header.version.getTForInternalRegisters();
+  }
+
   @Override
   public void resolve() {
-    // The iterator/state/control triple; a multi-value expression (a call or
-    // vararg) supplies every remaining slot, so the list stops there.
-    Expression value = r.getValue(register, begin - 1);
-    iterators.add(value);
-    if(!value.isMultiple()) {
-      value = r.getValue(register + 1, begin - 1);
+    // The iterator/state/control values (plus, in 5.4, the closing value); a
+    // multi-value expression (a call or vararg) supplies every remaining slot,
+    // so the list stops there.
+    int slots = function.header.version == Version.LUA50 ? 3 : function.header.version.getTForInternalRegisters();
+    for(int i = 0; i < slots; i++) {
+      Expression value = r.getValue(register + i, begin - 1);
       iterators.add(value);
-      if(!value.isMultiple()) {
-        iterators.add(r.getValue(register + 2, begin - 1));
-      }
+      if(value.isMultiple()) break;
+    }
+    // luac pads a short explist with nil, and the padding merges into the
+    // same LOADNIL as an explicit trailing nil; `for k, v in next, t` is the
+    // natural form of either.
+    while(iterators.size() > 1 && iterators.get(iterators.size() - 1).isNil()) {
+      iterators.remove(iterators.size() - 1);
     }
   }
 
@@ -120,18 +132,11 @@ public class TForBlock extends Block {
   @Override
   public void print(Decompiler d, Output out) {
     out.print("for ");
-    if(function.header.version == Version.LUA50) {
-      r.getTarget(register + 2, begin - 1).print(d, out);
-      for(int r1 = register + 3; r1 <= register + 2 + length; r1++) {
-        out.print(", ");
-        r.getTarget(r1, begin - 1).print(d, out);
-      }
-    } else {
-      r.getTarget(register + 3, begin - 1).print(d, out);
-      for(int r1 = register + 4; r1 <= register + 2 + length; r1++) {
-        out.print(", ");
-        r.getTarget(r1, begin - 1).print(d, out);
-      }
+    int first = explicitStart();
+    r.getTarget(first, begin - 1).print(d, out);
+    for(int r1 = first + 1; r1 < first + length; r1++) {
+      out.print(", ");
+      r.getTarget(r1, begin - 1).print(d, out);
     }
     out.print(" in ");
     iterators.get(0).print(d, out);

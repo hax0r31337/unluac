@@ -168,6 +168,13 @@ public class Assignment extends Statement {
     this.declareStart = declareStart;
   }
   
+  private void printTarget(Decompiler d, Output out, Target target) {
+    target.print(d, out);
+    if(declare && target instanceof VariableTarget && ((VariableTarget) target).decl.toBeClosed) {
+      out.print(" <close>");
+    }
+  }
+  
   @Override
   public void print(Decompiler d, Output out) {
     if(!targets.isEmpty()) {
@@ -189,10 +196,10 @@ public class Assignment extends Statement {
         //if(closure.isUpvalueOf(targets.get(0).))
       }
       if(!functionSugar) {
-        targets.get(0).print(d, out);
+        printTarget(d, out, targets.get(0));
         for(int i = 1; i < targets.size(); i++) {
           out.print(", ");
-          targets.get(i).print(d, out);
+          printTarget(d, out, targets.get(i));
         }
         if(!declare || !allnil) {
           out.print(" = ");

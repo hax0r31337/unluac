@@ -37,6 +37,11 @@ public class VariableFinder {
     LFunction function = d.function;
     ControlFlowGraph cfg = new ControlFlowGraph(function, code);
     List<Chain> chains = LifetimeAnalysis.analyze(function, code, cfg);
+    if(Boolean.getBoolean("unluac.debug.chains")) {
+      for(Chain chain : chains) {
+        System.err.println("-- chain " + chain);
+      }
+    }
     int scopeEnd = code.length() + d.getVersion().getOuterBlockScopeAdjustment();
     int argRegister = (d.getVersion().usesImplicitArgRegister() && (function.vararg & 1) != 0) ? 1 : 0;
     int paramCount = args + argRegister;

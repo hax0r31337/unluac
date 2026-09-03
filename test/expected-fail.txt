@@ -20,23 +20,22 @@
 # while and repeat loops on both the plain and stripped paths. The entries
 # below are the remaining, non-corrupting gaps.
 
+# Lua 5.4 support (2026-09-03): the stripped variable model now splits a
+# captured register's chain at the CLOSE / close-JMP that ends the captured
+# local's scope, keeps for-loop bookkeeping writes out of it, and scopes a
+# table local after its constructor -- which also cleared the former
+# closure_capture and varargs oracle entries for 5.1/5.3.
+
 # --- Captured-register scope granularity (Phase 5) ---
-# A register captured as an upvalue keeps a single whole-register chain, so
-# unrelated scratch reuse of that register (a call's MOVE, a later distinct
-# local) merges into the one declared variable. Output is semantically
-# correct (the pipeline fixpoint passes) but register allocation and scoping
-# differ from the original, so the oracle's bytecode equality misses.
+# A register captured as an upvalue keeps one chain per close-delimited
+# region, so unrelated scratch reuse of that register within the region (a
+# call's MOVE, a later distinct local) merges into the one declared variable.
+# Output is semantically correct (the pipeline fixpoint passes) but register
+# allocation and scoping differ from the original, so the oracle's bytecode
+# equality misses.
 module_table@5.1-stripped:oracle
 module_table@5.3-stripped:oracle
-closure_capture@5.1-stripped:oracle
-closure_capture@5.3-stripped:oracle
-
-# --- Table constructor with hash entry + open array part (oracle only) ---
-# `{n = select("#", ...), ...}` decompiles as `{...}` plus a separate
-# `t.n = ...` statement: equivalent semantics, different SETTABLE/SETLIST
-# order and NEWTABLE size hints. Pipeline passes.
-varargs@5.1-stripped:oracle
-varargs@5.3-stripped:oracle
+module_table@5.4-stripped:oracle
 
 # --- Verbatim byte-exactness (oracle only; pipeline passes) ---
 # These reconstruct with correct semantics but the verbatim recompile
@@ -44,8 +43,11 @@ varargs@5.3-stripped:oracle
 # so the oracle's bytecode equality check misses.
 condition_folds@5.1-stripped:oracle
 condition_folds@5.3-stripped:oracle
+condition_folds@5.4-stripped:oracle
 return_fold@5.1-stripped:oracle
 return_fold@5.3-stripped:oracle
+return_fold@5.4-stripped:oracle
+54_compareassign@5.4-stripped:oracle
 
 # --- Multi-assignment does not round-trip (pre-existing, all modes) ---
 # `x, y, a = y, x` decompiles with an explicit trailing nil and a swap order
@@ -58,3 +60,7 @@ multi_assign@5.1-plain:oracle
 multi_assign@5.1-plain:pipeline
 multi_assign@5.3-plain:oracle
 multi_assign@5.3-plain:pipeline
+multi_assign@5.4-stripped:oracle
+multi_assign@5.4-stripped:pipeline
+multi_assign@5.4-plain:oracle
+multi_assign@5.4-plain:pipeline

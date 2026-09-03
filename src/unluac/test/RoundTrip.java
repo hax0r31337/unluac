@@ -15,8 +15,12 @@ import unluac.Main;
 /**
  * Round-trip regression harness (PLAN.md Phase 0).
  *
- * Each corpus file under test/lua/ is exercised 4 ways -- {5.1, 5.3} x
+ * Each corpus file under test/lua/ is exercised 6 ways -- {5.1, 5.3, 5.4} x
  * {stripped, unstripped} -- and each way runs two checks:
+ *
+ * A corpus file whose name starts with a version prefix ("53_", "54_") uses
+ * syntax that older compilers reject, and is only exercised from that
+ * version on.
  *
  * - oracle: transforms disabled (verbatim decompilation). The decompiled
  *   source is recompiled (and re-stripped, in stripped mode) and the bytecode
@@ -40,7 +44,7 @@ public class RoundTrip {
   private static final String EXPECTED_FAIL_FILE = "test/expected-fail.txt";
   private static final String WORK_DIR = "build/roundtrip";
 
-  private static final int[] VERSIONS = {0x51, 0x53};
+  private static final int[] VERSIONS = {0x51, 0x53, 0x54};
   private static final boolean[] STRIPPED = {false, true};
 
   private enum Status { PASS, FAIL, XFAIL, XPASS }
@@ -65,7 +69,9 @@ public class RoundTrip {
 
     for(String source : sources) {
       String name = source.substring(0, source.length() - ".lua".length());
+      int minVersion = minVersion(name);
       for(int version : VERSIONS) {
+        if(version < minVersion) continue;
         LuaSpec spec = new LuaSpec(version);
         String versionName = (version >> 4) + "." + (version & 0xF);
         for(boolean stripped : STRIPPED) {
@@ -137,6 +143,14 @@ public class RoundTrip {
       }
       System.exit(1);
     }
+  }
+
+  /** The lowest Lua version a corpus file compiles with, from its name prefix. */
+  private static int minVersion(String name) {
+    if(name.length() >= 3 && name.charAt(0) == '5' && Character.isDigit(name.charAt(1)) && name.charAt(2) == '_') {
+      return 0x50 + (name.charAt(1) - '0');
+    }
+    return 0;
   }
 
   private static Status classify(boolean passed, boolean expectedToFail) {

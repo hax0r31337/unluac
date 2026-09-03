@@ -45,7 +45,7 @@ public class ExternalRoundTrip {
     List<String> failures = new ArrayList<>();
     for(File file : files) {
       int version = versionByte(file);
-      if(version != 0x51 && version != 0x53) {
+      if(version != 0x51 && version != 0x53 && version != 0x54) {
         skipped++;
         continue;
       }

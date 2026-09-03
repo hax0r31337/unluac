@@ -59,7 +59,43 @@ public enum Op {
   BXOR(OpcodeFormat.A_B_C),
   SHL(OpcodeFormat.A_B_C),
   SHR(OpcodeFormat.A_B_C),
-  BNOT(OpcodeFormat.A_B);
+  BNOT(OpcodeFormat.A_B),
+  // Lua 5.4 Opcodes
+  LOADI(OpcodeFormat.A_sBx),
+  LOADF(OpcodeFormat.A_sBx),
+  LOADFALSE(OpcodeFormat.A),
+  LFALSESKIP(OpcodeFormat.A),
+  LOADTRUE(OpcodeFormat.A),
+  GETI(OpcodeFormat.A_B_C),
+  GETFIELD(OpcodeFormat.A_B_C),
+  SETI(OpcodeFormat.A_B_C_k),
+  SETFIELD(OpcodeFormat.A_B_C_k),
+  ADDI(OpcodeFormat.A_B_sC),
+  ADDK(OpcodeFormat.A_B_C),
+  SUBK(OpcodeFormat.A_B_C),
+  MULK(OpcodeFormat.A_B_C),
+  MODK(OpcodeFormat.A_B_C),
+  POWK(OpcodeFormat.A_B_C),
+  DIVK(OpcodeFormat.A_B_C),
+  IDIVK(OpcodeFormat.A_B_C),
+  BANDK(OpcodeFormat.A_B_C),
+  BORK(OpcodeFormat.A_B_C),
+  BXORK(OpcodeFormat.A_B_C),
+  SHRI(OpcodeFormat.A_B_sC),
+  SHLI(OpcodeFormat.A_B_sC),
+  MMBIN(OpcodeFormat.A_B_C),
+  MMBINI(OpcodeFormat.A_sB_C_k),
+  MMBINK(OpcodeFormat.A_B_C_k),
+  TBC(OpcodeFormat.A),
+  EQK(OpcodeFormat.A_B_k),
+  EQI(OpcodeFormat.A_sB_k),
+  LTI(OpcodeFormat.A_sB_k),
+  LEI(OpcodeFormat.A_sB_k),
+  GTI(OpcodeFormat.A_sB_k),
+  GEI(OpcodeFormat.A_sB_k),
+  RETURN0(OpcodeFormat.NONE),
+  RETURN1(OpcodeFormat.A),
+  VARARGPREP(OpcodeFormat.A);
   
   private final OpcodeFormat format;
   
@@ -85,6 +121,20 @@ public enum Op {
         return this.name() + " <Ax>"; 
       case sBx:
         return this.name() + " " + ex.extract_sBx(codepoint);
+      case A_k:
+        return this.name() + " " + ex.extract_A(codepoint) + " " + ex.extract_k(codepoint);
+      case A_B_k:
+        return this.name() + " " + ex.extract_A(codepoint) + " " + ex.extract_B(codepoint) + " " + ex.extract_k(codepoint);
+      case A_sB_k:
+        return this.name() + " " + ex.extract_A(codepoint) + " " + ex.extract_sB(codepoint) + " " + ex.extract_k(codepoint);
+      case A_B_sC:
+        return this.name() + " " + ex.extract_A(codepoint) + " " + ex.extract_B(codepoint) + " " + ex.extract_sC(codepoint);
+      case A_B_C_k:
+        return this.name() + " " + ex.extract_A(codepoint) + " " + ex.extract_B(codepoint) + " " + ex.extract_C(codepoint) + " " + ex.extract_k(codepoint);
+      case A_sB_C_k:
+        return this.name() + " " + ex.extract_A(codepoint) + " " + ex.extract_sB(codepoint) + " " + ex.extract_C(codepoint) + " " + ex.extract_k(codepoint);
+      case sJ:
+        return this.name() + " " + ex.extract_sJ(codepoint);
       default:
         return this.name();
     }

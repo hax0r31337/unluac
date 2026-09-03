@@ -13,6 +13,12 @@ public class BSizeTType extends BObjectType<BSizeT> {
     integerType = new BIntegerType(sizeTSize);
   }
   
+  /** A size_t read with the given integer encoding (Lua 5.4 varints). */
+  public BSizeTType(BIntegerType integerType) {
+    this.sizeTSize = 0;
+    this.integerType = integerType;
+  }
+  
   public BSizeT parse(ByteBuffer buffer, BHeader header) {
     BSizeT value = new BSizeT(integerType.raw_parse(buffer, header));
     if(header.debug) {

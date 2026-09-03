@@ -57,10 +57,13 @@ public class BHeader {
       case 0x53:
         version = Version.LUA53;
         break;
+      case 0x54:
+        version = Version.LUA54;
+        break;
       default: {
         int major = versionNumber >> 4;
         int minor = versionNumber & 0x0F;
-        throw new IllegalStateException("The input chunk's Lua version is " + major + "." + minor + "; unluac can only handle Lua 5.0 - Lua 5.3.");
+        throw new IllegalStateException("The input chunk's Lua version is " + major + "." + minor + "; unluac can only handle Lua 5.0 - Lua 5.4.");
       }
     }
     lheader = version.getLHeaderType().parse(buffer, this);

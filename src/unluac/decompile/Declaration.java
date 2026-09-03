@@ -41,6 +41,12 @@ public class Declaration {
   public boolean captured = false;
 
   /**
+   * Lua 5.4 {@code <close>} attribute, recovered from the TBC instruction
+   * that follows the variable's initialization.
+   */
+  public boolean toBeClosed = false;
+
+  /**
    * Whether this is an invisible for-loop book-keeping variable.
    */
   public boolean forLoop = false;

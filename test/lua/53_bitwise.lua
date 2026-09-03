@@ -1,0 +1,26 @@
+local x, y = ...
+local a = x & y
+local b = x | 3
+local c = 3 | x
+local d = x ~ y
+local e = ~x
+local f = x << 2
+local g = 2 << x
+local h = x >> 2
+local i = x >> -2
+local j = x << y
+local k = x & 0xff
+local l = x - 1
+local m = 1 - x
+local n = x + 1
+local o = x * 2
+local p = 2 * x
+local q = x % 2
+local r = x ^ 2
+local s = x - 300
+local t = x + -1
+local u = x + 1.5
+local v = 1.5 + x
+local w = x // 2
+local z = 2 // x
+return a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p, q, r, s, t, u, v, w, z

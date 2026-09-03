@@ -59,13 +59,12 @@ public class Registers {
   }
 
   public boolean isAssignable(int register, int line) {
-    // A for-loop control register suppresses assignments only while the loop is
-    // active. Outside that range the same register may be reused as an ordinary
-    // local (common in stripped functions, where VariableFinder gives a single
-    // whole-function declaration per register), and those assignments must be
-    // emitted.
-    return isLocal(register, line)
-        && !(decls[register][line].forLoop && loopActive[register][line]);
+    // A for-loop control register suppresses assignments only while the loop
+    // (including its set-up loads) is active. Outside that range the same
+    // register may be reused as an ordinary local (common in stripped
+    // functions, where a captured register gets a single whole-function
+    // declaration), and those assignments must be emitted.
+    return isLocal(register, line) && !loopActive[register][line];
   }
   
   public boolean isLocal(int register, int line) {
@@ -104,7 +103,11 @@ public class Registers {
   }
   
   public Expression getExpression(int register, int line) {
-    if(isLocal(register, line - 1)) {
+    // Inside a for-loop's set-up and body the register is loop state, even
+    // when a longer-lived declaration (a stripped function's captured
+    // register) nominally covers it: reads there are of the loaded value,
+    // not of that variable.
+    if(isLocal(register, line - 1) && !loopActive[register][line - 1]) {
       return new LocalVariable(getDeclaration(register, line - 1));
     } else {
       return values[register][line - 1];
@@ -139,33 +142,52 @@ public class Registers {
     return new VariableTarget(decls[register][line]);
   }
   
-  public void setInternalLoopVariable(int register, int begin, int end) {
+  /**
+   * Marks a hidden for-loop state register. For a numeric loop {@code begin}
+   * is the FORPREP line and {@code end} the line after FORLOOP; for a generic
+   * loop {@code begin} is the TFORCALL line and {@code end} the first body
+   * line. {@code setupStart} is the first line of the loop's set-up loads
+   * (init/limit/step or the iterator explist), whose writes to the register
+   * belong to the {@code for} header rather than being assignments.
+   */
+  public void setInternalLoopVariable(int register, int begin, int end, int setupStart) {
+    int loopEnd = (begin <= end) ? end - 1 : begin + 1;
     Declaration decl = getDeclaration(register, begin);
+    if(decl == null && setupStart >= 0 && setupStart <= length) {
+      // A stripped function's captured register may hold a declaration whose
+      // chain ends at the loop's set-up (its last use feeds the loop header)
+      // without covering the loop itself; it still owns the set-up lines.
+      decl = getDeclaration(register, setupStart);
+    }
     if(decl == null) {
       int last = (begin <= end) ? end - 1 : end;
       decl = new Declaration("_FOR_", begin, last);
       decl.register = register;
       newDeclaration(decl, register, begin, last);
       markLoopActive(register, begin, last);
-    } else if(begin <= end && decl.begin < begin && decl.end >= end) {
-      // A pre-existing declaration that starts before the loop and outlives it
-      // is the stripped-function case: VariableFinder gave the register a single
-      // whole-function declaration, but the loop reuses it as a hidden control
-      // slot. Suppress assignments only up to the loop's end (covering the
-      // init/limit/step set-up too), leaving the register assignable afterwards
-      // where it is reused as an ordinary local.
-      markLoopActive(register, 0, end - 1);
+      decl.forLoop = true;
+    } else if(decl.begin < Math.min(begin, setupStart) || decl.end > loopEnd) {
+      // A declaration that outlives the loop is the stripped-function case: a
+      // captured register got a single whole-function declaration, and this
+      // loop reuses it as a hidden control slot. Suppress only the loop's own
+      // writes (from the set-up loads through the loop end); the variable's
+      // assignments before and after the loop are real and must be emitted.
+      markLoopActive(register, setupStart, loopEnd);
     } else {
-      // A declaration already scoped to the loop (a freshly created one, or one
-      // recovered from debug info): suppress its whole range, as before.
+      // A declaration already scoped to the loop (recovered from debug info):
+      // suppress its whole range.
       markLoopActive(register, decl.begin, decl.end);
+      decl.forLoop = true;
     }
-    decl.forLoop = true;
   }
 
   public void setExplicitLoopVariable(int register, int begin, int end) {
     Declaration decl = getDeclaration(register, begin);
-    if(decl == null) {
+    if(decl == null || decl.begin < begin || decl.end > end) {
+      // No declaration, or one that outlives the loop (a stripped function's
+      // whole-register declaration for a captured register): the loop
+      // variable is its own, loop-scoped variable, which shadows the outer
+      // one for exactly the lines luac dedicates to it.
       decl = new Declaration("_FORV_" + register + "_", begin, end);
       decl.register = register;
       newDeclaration(decl, register, begin, end);

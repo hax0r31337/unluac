@@ -9,6 +9,7 @@ public class LFunctionType extends BObjectType<LFunction> {
   public static final LFunctionType TYPE51 = new LFunctionType();
   public static final LFunctionType TYPE52 = new LFunctionType52();
   public static final LFunctionType TYPE53 = new LFunctionType53();
+  public static final LFunctionType TYPE54 = new LFunctionType54();
   
   protected static class LFunctionParseState {
     
@@ -194,4 +195,45 @@ class LFunctionType50 extends LFunctionType {
     s.lenUpvalues = upvalues.length.asInt();
     s.upvalues = upvalues.asArray(new LUpvalue[s.lenUpvalues]);
   }
+}
+
+/**
+ * Lua 5.4 function layout: same field order as 5.3, but the line info is a
+ * byte-per-instruction delta table followed by an absolute line table, and
+ * upvalue descriptors carry a kind byte (read by {@link LUpvalueType}).
+ */
+class LFunctionType54 extends LFunctionType53 {
+  
+  @Override
+  protected void parse_debug(ByteBuffer buffer, BHeader header, LFunctionParseState s) {
+    if(header.debug) {
+      System.out.println("-- beginning to parse line info");
+    }
+    BInteger lineCount = header.integer.parse(buffer, header);
+    int lines = lineCount.asInt();
+    for(int i = 0; i < lines; i++) {
+      buffer.get();
+    }
+    s.lines = new BList<BInteger>(lineCount, new java.util.ArrayList<BInteger>());
+    if(header.debug) {
+      System.out.println("-- beginning to parse absolute line info");
+    }
+    int abslines = header.integer.parse(buffer, header).asInt();
+    for(int i = 0; i < abslines; i++) {
+      header.integer.parse(buffer, header); // pc
+      header.integer.parse(buffer, header); // line
+    }
+    if(header.debug) {
+      System.out.println("-- beginning to parse locals list");
+    }
+    s.locals = header.local.parseList(buffer, header);
+    if(header.debug) {
+      System.out.println("-- beginning to parse upvalues list");
+    }
+    BList<LString> upvalueNames = header.string.parseList(buffer, header);
+    for(int i = 0; i < upvalueNames.length.asInt(); i++) {
+      s.upvalues[i].name = upvalueNames.get(i).deref();
+    }
+  }
+  
 }

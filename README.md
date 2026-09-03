@@ -1,9 +1,23 @@
 # My vibe coded changes to unluac
 
-- builds with gradle
-- tests: `./gradlew roundtrip` compiles `test/lua/` with the system
-  `luac5.1`/`luac5.3`, decompiles, and verifies the round-trip
-  (known failures are tracked in `test/expected-fail.txt`)
+- builds with gradle (run it with a JDK 21 or older, e.g.
+  `JAVA_HOME=/usr/lib/jvm/zulu-21 ./gradlew ...`; Gradle 8.10 cannot compile
+  the build script under Java 25)
+- **Lua 5.4 support**: the 5.4 chunk format (varint sizes, new constant
+  tags, upvalue kinds, absolute line info) and the full 5.4 instruction set
+  (7-bit opcodes, the k flag, immediates, `LOADI`/`LOADF`, the K-operand and
+  immediate arithmetic forms with their `MMBIN*` dispatch, `EQK`/`EQI`/`LTI`/
+  `LEI`/`GTI`/`GEI`, `LFALSESKIP`/`LOADTRUE`, `GETI`/`GETFIELD`/`SETI`/
+  `SETFIELD`, `RETURN0`/`RETURN1`, `TFORPREP` with the 4-slot generic for,
+  `TBC`/`<close>`, `VARARGPREP`). luac's folded immediates are reversed from
+  the metamethod dispatch operands, so `x - 5`, `3 << x` and `5 + x` print as
+  written; integer and float constants keep their subtype (`1` vs `1.0`).
+- tests: `./gradlew roundtrip` compiles `test/lua/` with `luac5.1`,
+  `luac5.3` and `luac5.4` (the 5.4 compiler built in `bin/lua-5.4.8/` is
+  preferred when present; override any of them with `-Dluac5.4=<path>`),
+  decompiles, and verifies the round-trip. Corpus files prefixed `53_`/`54_`
+  only run from that version on. Known failures are tracked in
+  `test/expected-fail.txt`.
 - **Readable pipeline (always on, no flags)**: two composed transforms run on
   every decompilation. First, *dead-variable expansion* (stripped functions
   only) names every intermediate step as a local instead of inlining it into

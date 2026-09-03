@@ -114,9 +114,9 @@ public class SetBlock extends Block {
               break;
             }
           }
-          if(d.code.op(branch.end - 2) == Op.LOADBOOL && d.code.C(branch.end - 2) != 0) {
+          if(branch.end - 2 >= 1 && d.code.isLoadBoolSkip(branch.end - 2)) {
             int target = d.code.A(branch.end - 2);
-            if(d.code.op(branch.end - 3) == Op.JMP && d.code.sBx(branch.end - 3) == 2) {
+            if(branch.end - 3 >= 1 && d.code.op(branch.end - 3) == Op.JMP && d.code.offset(branch.end - 3) == 2) {
               //System.out.println("-- Dropped boolean expression operand");
               expr = r.getValue(target, branch.end - 2);
             } else {

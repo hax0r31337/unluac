@@ -8,11 +8,53 @@ public abstract class LNumber extends LObject {
     return new LIntNumber(number);
   }
   
+  /** A Lua 5.3/5.4 float-subtype number (prints with a decimal point). */
+  public static LNumber makeFloat(double number) {
+    return new LDoubleNumber(number, LNumberType.NumberMode.MODE_FLOAT);
+  }
+  
   @Override
   public abstract String toString();
     
   //TODO: problem solution for this issue
   public abstract double value();
+  
+  /**
+   * Whether this is a float-subtype number of Lua 5.3+ (as opposed to an
+   * integer, or a 5.0-5.2 number with no subtype). An integral-valued float
+   * must keep printing as a float, so callers deciding "is this an integer"
+   * must consult this as well as {@link #value()}.
+   */
+  public boolean isFloat() {
+    return false;
+  }
+  
+  /**
+   * Source text for a float that parses back to exactly the same value: Java's
+   * shortest round-trip form for finite values (Lua's lexer accepts the
+   * exponent notation), and expressions for the values that have no literal.
+   */
+  static String formatFloat(double number) {
+    if(Double.isNaN(number)) {
+      return "(0/0)";
+    } else if(Double.isInfinite(number)) {
+      return number > 0 ? "1e9999" : "-1e9999";
+    } else {
+      return Double.toString(number);
+    }
+  }
+  
+  /**
+   * Source text for a 64-bit integer. {@code math.mininteger} has no decimal
+   * literal (its negation overflows to a float), so it is written in hex,
+   * which Lua wraps around to the integer.
+   */
+  static String formatInteger(long number) {
+    if(number == Long.MIN_VALUE) {
+      return "0x8000000000000000";
+    }
+    return Long.toString(number);
+  }
 }
 
 class LFloatNumber extends LNumber {
@@ -30,8 +72,13 @@ class LFloatNumber extends LNumber {
     if(mode == LNumberType.NumberMode.MODE_NUMBER && number == (float) Math.round(number)) {
       return Integer.toString((int) number);
     } else {
-      return Float.toString(number);
+      return formatFloat(number);
     }
+  }
+  
+  @Override
+  public boolean isFloat() {
+    return mode == LNumberType.NumberMode.MODE_FLOAT;
   }
   
   @Override
@@ -66,8 +113,13 @@ class LDoubleNumber extends LNumber {
     if(mode == LNumberType.NumberMode.MODE_NUMBER && number == (double) Math.round(number)) {
       return Long.toString((long) number);
     } else {
-      return Double.toString(number);
+      return formatFloat(number);
     }
+  }
+  
+  @Override
+  public boolean isFloat() {
+    return mode == LNumberType.NumberMode.MODE_FLOAT;
   }
   
   @Override
@@ -127,7 +179,7 @@ class LLongNumber extends LNumber {
   
   @Override
   public String toString() {    
-    return Long.toString(number);
+    return formatInteger(number);
   }
   
   @Override
@@ -145,4 +197,4 @@ class LLongNumber extends LNumber {
     return number;
   }
   
-}
+}

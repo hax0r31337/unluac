@@ -37,6 +37,9 @@ public class ControlFlowGraph {
   /** True for versions where TFORLOOP is a 5.2/5.3-style back-jump (A_sBx)
    * rather than a 5.0/5.1-style conditional skip over the following JMP. */
   private final boolean tforBackJump;
+  /** Lua 5.4: FORPREP falls into the body or jumps past FORLOOP; NEWTABLE
+   * and k-flagged SETLIST carry an EXTRAARG; MMBIN* and VARARGPREP are inert. */
+  private final boolean v54;
 
   public ControlFlowGraph(LFunction function, Code code) {
     this.function = function;
@@ -44,6 +47,7 @@ public class ControlFlowGraph {
     this.length = code.length();
     Version version = function.header.version;
     this.tforBackJump = version.getTForTarget() == Op.TFORCALL;
+    this.v54 = version.usesConstantFlag();
     this.phantom = findPhantoms();
     this.blockOfLine = new BasicBlock[length + 1];
     this.blocks = Collections.unmodifiableList(build());
@@ -67,16 +71,23 @@ public class ControlFlowGraph {
     int[] targets;
     switch(code.op(line)) {
       case JMP:
-      case FORPREP:
       case TFORPREP:
-        targets = new int[] {line + 1 + code.sBx(line)};
+        targets = new int[] {line + 1 + code.offset(line)};
+        break;
+      case FORPREP:
+        if(v54) {
+          // Enters the body, or exits past the FORLOOP when the loop is empty.
+          targets = new int[] {nextReal(line), line + 2 + code.offset(line)};
+        } else {
+          targets = new int[] {line + 1 + code.offset(line)};
+        }
         break;
       case FORLOOP:
-        targets = new int[] {nextReal(line), line + 1 + code.sBx(line)};
+        targets = new int[] {nextReal(line), line + 1 + code.offset(line)};
         break;
       case TFORLOOP:
         if(tforBackJump) {
-          targets = new int[] {nextReal(line), line + 1 + code.sBx(line)};
+          targets = new int[] {nextReal(line), line + 1 + code.offset(line)};
         } else {
           // 5.0/5.1: falls through to the loop's back JMP, or skips it.
           targets = new int[] {line + 1, line + 2};
@@ -85,6 +96,12 @@ public class ControlFlowGraph {
       case EQ:
       case LT:
       case LE:
+      case EQK:
+      case EQI:
+      case LTI:
+      case LEI:
+      case GTI:
+      case GEI:
       case TEST:
       case TESTSET:
       case TEST50:
@@ -92,13 +109,16 @@ public class ControlFlowGraph {
         targets = new int[] {line + 1, line + 2};
         break;
       case LOADBOOL:
-        if(code.C(line) != 0) {
+      case LFALSESKIP:
+        if(code.isLoadBoolSkip(line)) {
           targets = new int[] {line + 2};
         } else {
           targets = new int[] {nextReal(line)};
         }
         break;
       case RETURN:
+      case RETURN0:
+      case RETURN1:
       case TAILCALL:
         targets = NONE;
         break;
@@ -143,7 +163,12 @@ public class ControlFlowGraph {
           }
           break;
         case SETLIST:
-          if(code.C(line) == 0 && line + 1 <= length) {
+          if((v54 ? code.k(line) != 0 : code.C(line) == 0) && line + 1 <= length) {
+            phantom[line + 1] = true;
+          }
+          break;
+        case NEWTABLE:
+          if(v54 && line + 1 <= length && code.op(line + 1) == Op.EXTRAARG) {
             phantom[line + 1] = true;
           }
           break;
@@ -151,6 +176,12 @@ public class ControlFlowGraph {
           if(line + 1 <= length) {
             phantom[line + 1] = true;
           }
+          break;
+        case MMBIN:
+        case MMBINI:
+        case MMBINK:
+        case VARARGPREP:
+          phantom[line] = true;
           break;
         case TAILCALL:
           // The paired RETURN only forwards the tailcall's results; its open
@@ -185,7 +216,9 @@ public class ControlFlowGraph {
     List<BasicBlock> blocks = new ArrayList<BasicBlock>();
     BasicBlock current = null;
     for(int line = 1; line <= length; line++) {
-      if(!phantom[line] && leader[line]) {
+      // A phantom never starts a block, except that the entry block must
+      // begin at line 1 (5.4 vararg functions open with a VARARGPREP).
+      if(leader[line] && (!phantom[line] || current == null)) {
         current = new BasicBlock(blocks.size(), line);
         blocks.add(current);
       }
