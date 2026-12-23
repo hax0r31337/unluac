@@ -130,13 +130,31 @@ public class TForBlock extends Block {
   }
 
   @Override
+  public boolean conditionReads(Declaration decl) {
+    for(Expression iterator : iterators) {
+      if(iterator.localReadCount(decl) > 0) return true;
+    }
+    return false;
+  }
+
+  @Override
+  public List<Declaration> getLoopVariables() {
+    List<Declaration> variables = new ArrayList<Declaration>(length);
+    int first = explicitStart();
+    for(int variable = first; variable < first + length; variable++) {
+      variables.add(r.getDeclaration(variable, begin - 1));
+    }
+    return variables;
+  }
+
+  @Override
   public void print(Decompiler d, Output out) {
     out.print("for ");
-    int first = explicitStart();
-    r.getTarget(first, begin - 1).print(d, out);
-    for(int r1 = first + 1; r1 < first + length; r1++) {
+    List<Declaration> variables = getLoopVariables();
+    out.print(variables.get(0).name);
+    for(int i = 1; i < variables.size(); i++) {
       out.print(", ");
-      r.getTarget(r1, begin - 1).print(d, out);
+      out.print(variables.get(i).name);
     }
     out.print(" in ");
     iterators.get(0).print(d, out);

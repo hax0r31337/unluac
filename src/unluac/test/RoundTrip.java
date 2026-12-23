@@ -33,6 +33,11 @@ import unluac.Main;
  *   (fixpoint). This catches transform-introduced corruption without
  *   requiring bytecode equality, which the transforms legitimately break.
  *
+ * - run: only for corpus files named "*_run.lua", which are complete programs.
+ *   The original bytecode and the pipeline output are executed (lua5.1/...,
+ *   overridable with -Dlua5.1=<path>) and must print the same. This catches
+ *   transforms that change behaviour yet reach a fixpoint.
+ *
  * Known failures are listed in test/expected-fail.txt (one test id per line,
  * '#' comments allowed). A listed test that fails is reported but does not
  * fail the suite; a listed test that *passes* fails the suite so the entry
@@ -84,7 +89,10 @@ public class RoundTrip {
           } catch(IOException e) {
             compileError = e.getMessage();
           }
-          for(String check : new String[] {"oracle", "pipeline"}) {
+          String[] checks = name.endsWith("_run")
+            ? new String[] {"oracle", "pipeline", "run"}
+            : new String[] {"oracle", "pipeline"};
+          for(String check : checks) {
             String id = name + "@" + versionName + "-" + mode + ":" + check;
             seen.add(id);
             String reason;
@@ -92,6 +100,8 @@ public class RoundTrip {
               reason = "corpus compile failed: " + compileError;
             } else if(check.equals("oracle")) {
               reason = runOracle(spec, stripped, orig, base);
+            } else if(check.equals("run")) {
+              reason = runBehaviour(spec, orig, base);
             } else {
               reason = runPipeline(spec, stripped, orig, base);
             }
@@ -221,6 +231,41 @@ public class RoundTrip {
       return "could not read outputs: " + e.getMessage();
     }
     return null;
+  }
+
+  /**
+   * Executes the original bytecode and its default-pipeline decompilation;
+   * both must succeed with the same output. Returns null on success,
+   * otherwise a failure reason.
+   */
+  private static String runBehaviour(LuaSpec spec, String orig, String base) {
+    String decompiled = base + ".run.lua";
+    try {
+      Main.decompile(orig, decompiled, pipelineConfig());
+    } catch(Throwable e) {
+      return "decompile threw " + describe(e);
+    }
+    try {
+      byte[] expected = execute(spec, orig, base + ".run.expected.txt");
+      byte[] actual = execute(spec, decompiled, base + ".run.actual.txt");
+      return Arrays.equals(expected, actual) ? null : "behaviour differs";
+    } catch(IOException e) {
+      return e.getMessage();
+    }
+  }
+
+  private static byte[] execute(LuaSpec spec, String chunk, String output) throws IOException {
+    String lua = System.getProperty(spec.getLuaName(), spec.getLuaName());
+    File out = new File(output);
+    Process p = new ProcessBuilder(lua, chunk).redirectErrorStream(true).redirectOutput(out).start();
+    try {
+      if(p.waitFor() != 0) {
+        throw new IOException("execution failed: " + chunk);
+      }
+    } catch(InterruptedException e) {
+      throw new IOException("interrupted: " + chunk);
+    }
+    return Files.readAllBytes(out.toPath());
   }
 
   private static Configuration verbatimConfig() {

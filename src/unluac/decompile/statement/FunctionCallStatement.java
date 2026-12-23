@@ -25,6 +25,11 @@ public class FunctionCallStatement extends Statement {
   }
 
   @Override
+  public boolean isMultiline() {
+    return call.isMultiline();
+  }
+
+  @Override
   public int localReadCount(Declaration decl) {
     return call.localReadCount(decl);
   }

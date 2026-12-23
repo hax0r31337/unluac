@@ -7,18 +7,24 @@ import unluac.decompile.Decompiler;
 import unluac.decompile.Output;
 import unluac.decompile.block.IfThenElseBlock;
 import unluac.decompile.expression.Expression;
+import unluac.decompile.target.Target;
+import unluac.decompile.target.VariableTarget;
 
 abstract public class Statement {
 
   /**
    * Prints out a sequences of statements on separate lines. Correctly
-   * informs the last statement that it is last in a block.
+   * informs the last statement that it is last in a block. Statements that
+   * span several lines are set off by blank lines.
    */
   public static void printSequence(Decompiler d, Output out, List<Statement> stmts) {
     int n = stmts.size();
     for(int i = 0; i < n; i++) {
       boolean last = (i + 1 == n);
       Statement stmt = stmts.get(i);
+      if(i > 0 && isSeparated(stmts.get(i - 1), stmt)) {
+        out.blankLine();
+      }
       if(stmt.beginsWithParen() && (i > 0 || d.getVersion().isAllowedPreceedingSemicolon())) {
         out.print(";");
       }
@@ -33,8 +39,37 @@ abstract public class Statement {
     }
   }
     
+  /** Whether a blank line belongs between two consecutive statements. */
+  private static boolean isSeparated(Statement previous, Statement next) {
+    if(previous instanceof IfThenElseBlock) return false; // its else follows
+    if(previous.isMultiline()) return true;
+    if(!next.isMultiline()) return false;
+    // Keep `local x = f()` together with the `if x then` that tests it.
+    if(previous instanceof Assignment) {
+      for(Target target : ((Assignment) previous).getTargets()) {
+        if(target instanceof VariableTarget && next.conditionReads(((VariableTarget) target).decl)) {
+          return false;
+        }
+      }
+    }
+    return true;
+  }
+
+  /** Whether the statement prints on more than one line. */
+  public boolean isMultiline() {
+    return false;
+  }
+
+  /**
+   * Whether the header of this control structure (an if or while condition,
+   * the bounds or iterator of a for loop) reads {@code decl}.
+   */
+  public boolean conditionReads(Declaration decl) {
+    return false;
+  }
+
   abstract public void print(Decompiler d, Output out);
-  
+
   public void printTail(Decompiler d, Output out) {
     print(d, out);
   }

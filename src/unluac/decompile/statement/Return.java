@@ -45,6 +45,14 @@ public class Return extends Statement {
   }
 
   @Override
+  public boolean isMultiline() {
+    for(Expression value : values) {
+      if(value.isMultiline()) return true;
+    }
+    return false;
+  }
+
+  @Override
   public int localReadCount(Declaration decl) {
     int count = 0;
     for(Expression value : values) {

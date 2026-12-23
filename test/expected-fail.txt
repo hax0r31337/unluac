@@ -1,6 +1,6 @@
 # Known-failing round-trip tests.
 #
-# One test id per line: <corpus-file>@<lua-version>-<stripped|plain>:<oracle|pipeline>
+# One test id per line: <corpus-file>@<lua-version>-<stripped|plain>:<oracle|pipeline|run>
 # A listed test that starts PASSING fails the suite until its entry is removed --
 # that is how each phase claims its fixes.
 #
@@ -26,17 +26,6 @@
 # table local after its constructor -- which also cleared the former
 # closure_capture and varargs oracle entries for 5.1/5.3.
 
-# --- Captured-register scope granularity (Phase 5) ---
-# A register captured as an upvalue keeps one chain per close-delimited
-# region, so unrelated scratch reuse of that register within the region (a
-# call's MOVE, a later distinct local) merges into the one declared variable.
-# Output is semantically correct (the pipeline fixpoint passes) but register
-# allocation and scoping differ from the original, so the oracle's bytecode
-# equality misses.
-module_table@5.1-stripped:oracle
-module_table@5.3-stripped:oracle
-module_table@5.4-stripped:oracle
-
 # --- Verbatim byte-exactness (oracle only; pipeline passes) ---
 # These reconstruct with correct semantics but the verbatim recompile
 # allocates registers or orders a compare differently from the original,
@@ -48,6 +37,24 @@ return_fold@5.1-stripped:oracle
 return_fold@5.3-stripped:oracle
 return_fold@5.4-stripped:oracle
 54_compareassign@5.4-stripped:oracle
+
+# A repeat body's local that the until condition reads is declared in front of
+# the loop, which shifts registers on recompilation. (Behaviour is preserved.)
+guards_repeat_run@5.1-stripped:oracle
+guards_repeat_run@5.1-stripped:pipeline
+guards_repeat_run@5.3-stripped:oracle
+guards_repeat_run@5.3-stripped:pipeline
+guards_repeat_run@5.4-stripped:oracle
+guards_repeat_run@5.4-stripped:pipeline
+
+# `while true do if c then ... else break end end` reads as the equivalent
+# `while c do ... end`, which lacks the dead jumps of the original.
+loop_tail_else_run@5.1-plain:oracle
+loop_tail_else_run@5.1-stripped:oracle
+loop_tail_else_run@5.3-plain:oracle
+loop_tail_else_run@5.3-stripped:oracle
+loop_tail_else_run@5.4-plain:oracle
+loop_tail_else_run@5.4-stripped:oracle
 
 # --- Multi-assignment does not round-trip (pre-existing, all modes) ---
 # `x, y, a = y, x` decompiles with an explicit trailing nil and a swap order

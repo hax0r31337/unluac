@@ -16,8 +16,9 @@
   `luac5.3` and `luac5.4` (the 5.4 compiler built in `bin/lua-5.4.8/` is
   preferred when present; override any of them with `-Dluac5.4=<path>`),
   decompiles, and verifies the round-trip. Corpus files prefixed `53_`/`54_`
-  only run from that version on. Known failures are tracked in
-  `test/expected-fail.txt`.
+  only run from that version on; files named `*_run.lua` are also executed
+  (`lua5.1`, `lua5.3`, `lua5.4`) before and after decompilation, and must print
+  the same. Known failures are tracked in `test/expected-fail.txt`.
 - **Readable pipeline (always on, no flags)**: two composed transforms run on
   every decompilation. First, *dead-variable expansion* (stripped functions
   only) names every intermediate step as a local instead of inlining it into
@@ -57,3 +58,40 @@
   toggles for any of this; the only way to get verbatim register-by-register
   output is the test-only oracle switch used by the round-trip harness (see
   `unluac.Configuration.VERBATIM_PROPERTY`).
+- **Readable control flow and spacing (always on)**: after elimination,
+  `unluac.decompile.Restructurer` reorders branches without changing what is
+  evaluated or when. Exiting branches come first as guards and their `else` is
+  flattened; a long `if` that ends a function becomes an early `return`;
+  `if not c then A else B end` becomes `if c then B else A end`; and
+  `while true do if c then break end ...` becomes `while not c do ...`. Chains
+  of short `elseif` arms that each return stay together. Statements spanning
+  several lines are set off by blank lines, except that a local stays attached
+  to the `if` or loop that tests it:
+
+  ```lua
+  -- before
+  if x then
+    local y = x * 2
+    show("y", y)
+    if y > 4 then
+      show("big", y)
+    end
+  else
+    return "none"
+  end
+
+  -- after
+  if not x then
+    return "none"
+  end
+
+  local y = x * 2
+  show("y", y)
+
+  if y > 4 then
+    show("big", y)
+  end
+  ```
+
+  `<`, `<=` etc. are never flipped (`not (a < b)` is not `a >= b` for NaN), and
+  a branch is only flattened when its locals cannot shadow anything after it.

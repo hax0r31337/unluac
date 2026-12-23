@@ -78,6 +78,11 @@ public class Output {
     position = 0;
   }
   
+  /** Emits an empty line, without indentation. Only valid between lines. */
+  public void blankLine() {
+    out.println();
+  }
+
   public void println(String s) {
     print(s);
     println();

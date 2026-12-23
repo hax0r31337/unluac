@@ -84,7 +84,10 @@ public class Decompiler {
   private final int tforInternal;
   /** Lua 5.2/5.3 close-JMP encoding (see {@link Version#usesCloseJump}). */
   private final boolean closeJump;
-  
+  private final boolean mainChunk;
+  /** Null if the function's own names survive in its debug info. */
+  private final Namer namer;
+
   public Decompiler(LFunction function) {
     this(function, null, -1);
   }
@@ -120,6 +123,16 @@ public class Decompiler {
     kflag = function.header.version.usesConstantFlag();
     tforInternal = function.header.version.getTForInternalRegisters();
     closeJump = function.header.version.usesCloseJump();
+    mainChunk = parentDecls == null;
+    if(function.stripped) {
+      // Parameters are printed before decompile() runs, so name them now.
+      namer = new Namer(upvalues.getNames());
+      for(int i = 0; i < params; i++) {
+        namer.name(declList[i], "A");
+      }
+    } else {
+      namer = null;
+    }
   }
   
   /**
@@ -340,6 +353,16 @@ public class Decompiler {
     }
   }
 
+  /**
+   * Every variable a nested function might capture. Loop variables come first:
+   * they shadow a longer-lived declaration of the same register.
+   */
+  public Declaration[] getCapturableDeclarations() {
+    List<Declaration> decls = new ArrayList<Declaration>(r.getLoopVariables());
+    decls.addAll(Arrays.asList(declList));
+    return decls.toArray(new Declaration[decls.size()]);
+  }
+
   public Configuration getConfiguration() {
     return function.header.config;
   }
@@ -361,6 +384,13 @@ public class Decompiler {
     resolveBlocks(outer);
     if(!getConfiguration().verbatim) {
       Optimizer.optimize(outer);
+      Restructurer.restructure(outer, mainChunk);
+    }
+    if(namer != null) {
+      for(Declaration decl : declList) {
+        if(decl.begin == 0) namer.name(decl, "L"); // declared up front
+      }
+      namer.nameLocals(outer.getStatements());
     }
   }
 
@@ -802,13 +832,18 @@ public class Decompiler {
    * code (they cannot be mid-expression).
    */
   boolean[] reverseTarget;
-  
+  /** Lines that some JMP, in either direction, goes to. */
+  private boolean[] jumpTarget;
+
   private void findReverseTargets() {
     reverseTarget = new boolean[length + 1];
     Arrays.fill(reverseTarget, false);
+    jumpTarget = new boolean[length + 1];
     for(int line = 1; line <= length; line++) {
-      if(code.op(line) == Op.JMP && code.offset(line) < 0) {
-        reverseTarget[line + 1 + code.offset(line)] = true;
+      if(code.op(line) == Op.JMP) {
+        int target = line + 1 + code.offset(line);
+        jumpTarget[target] = true;
+        if(target <= line) reverseTarget[target] = true;
       }
     }
   }
@@ -831,7 +866,8 @@ public class Decompiler {
       //System.out.println("-- added statemtent @" + line);
       if(assign != null) {
         //System.out.println("-- checking for multiassign @" + nextLine);
-        while(nextLine < block.end && isMoveIntoTarget(nextLine)) {
+        // (Skipped lines include a 5.0/5.1 closure's upvalue pseudo-MOVEs.)
+        while(nextLine < block.end && !skip[nextLine] && isMoveIntoTarget(nextLine)) {
           //System.out.println("-- found multiassign @" + nextLine);
           Target target = getMoveIntoTargetTarget(nextLine, line + 1);
           Expression value = getMoveIntoTargetValue(nextLine, line + 1); //updated?
@@ -1207,6 +1243,11 @@ public class Decompiler {
               */
               if(isCloseOnlyJump(line)) {
                 /* Exists only for its upvalue-close side effect. */
+              } else if(isAfterFinalContinue(line)) {
+                /* `else break end`: the condition was threaded past the
+                 * break, straight to the loop exit. */
+              } else if(isFinalContinue(line)) {
+                /* The jump over such an else, threaded to the loop head. */
               } else if(first || loopRemoved[line] || reverseTarget[line+1]) {
                 if(!isBreak[line]) {
                   if(tline > line) {
@@ -1471,7 +1512,14 @@ public class Decompiler {
                   break;
                 }
               }
-              if(loopback < cond.begin && existsStatement) {
+              if(loopback < cond.begin && existsStatement && !isEndCondJump && hasLaterBackJump(cond.end, loopback)) {
+                /* The loop goes on past the condition's target, so that is
+                 * not its exit: this is an if-else ending the loop body, with
+                 * the jump over the else threaded to the loop head. Only the
+                 * first pass gets here; the second knows the whole loop and
+                 * undoes the redirect above. */
+                blocks.add(new IfThenEndBlock(function, cond, backup, r));
+              } else if(loopback < cond.begin && existsStatement) {
                 /* 5.2-style `if cond then break end` inside a while/repeat
                  * whose block does not exist yet (conditions pop innermost
                  * first): the condition's false-edge lands one past the
@@ -1689,6 +1737,64 @@ public class Decompiler {
       blocks.add(synthesized);
     }
     blocks.add(new IfThenEndBlock(function, inverted, backup, r));
+  }
+
+  /** Whether the JMP at {@code line} can never execute. */
+  private boolean isDeadJump(int line) {
+    if(code.op(line) != Op.JMP || line < 2 || jumpTarget[line]) return false;
+    switch(code.op(line - 1)) {
+      case JMP:
+        // Both a failed condition and the end of a 5.0/5.1 generic for
+        // skip the JMP that follows them.
+        return line < 3 || !isConditionalOp(code.op(line - 2)) && code.op(line - 2) != Op.TFORLOOP;
+      case RETURN:
+      case RETURN0:
+      case RETURN1:
+        return true;
+      default:
+        return false;
+    }
+  }
+
+  /**
+   * Whether the JMP at {@code line} goes to the head of the enclosing while
+   * loop with nothing but dead jumps left in its body.
+   */
+  private boolean isFinalContinue(int line) {
+    int target = line + 1 + code.offset(line);
+    Block enclosing = enclosingBreakableBlock(line);
+    if(enclosing == null || !enclosing.isUnprotected() || enclosing.getLoopback() != target) return false;
+    for(int l = line + 1; l < enclosing.end - 1; l++) {
+      if(!isDeadJump(l)) return false;
+    }
+    return true;
+  }
+
+  /**
+   * Whether {@code line} is one of the dead jumps after such a JMP, in the
+   * same loop. (The JMP may also be what closes an inner loop; a break right
+   * after that is unreachable only because the inner loop's exit was threaded
+   * through it, and still belongs to the outer loop.)
+   */
+  private boolean isAfterFinalContinue(int line) {
+    int l = line;
+    while(isDeadJump(l) && code.offset(l) >= 0) l--;
+    return l < line && code.op(l) == Op.JMP && isFinalContinue(l)
+      && line < enclosingBreakableBlock(l).end - 1;
+  }
+
+  /**
+   * Whether an unconditional jump at or after {@code line} goes back to
+   * {@code target}. (A conditional one closes a repeat loop, whose body's
+   * jumps are never threaded to its head.)
+   */
+  private boolean hasLaterBackJump(int line, int target) {
+    for(int l = line; l <= length; l++) {
+      if(code.op(l) == Op.JMP && l + 1 + code.offset(l) == target && !isConditionalOp(code.op(l - 1))) {
+        return true;
+      }
+    }
+    return false;
   }
 
   private Block enclosingUnprotectedBlock(int line) {

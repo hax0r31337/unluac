@@ -1,5 +1,8 @@
 package unluac.decompile;
 
+import java.util.HashSet;
+import java.util.Set;
+
 import unluac.decompile.expression.UpvalueExpression;
 import unluac.parse.LFunction;
 import unluac.parse.LUpvalue;
@@ -40,6 +43,14 @@ public class Upvalues {
     }
   }
   
+  public Set<String> getNames() {
+    Set<String> names = new HashSet<String>();
+    for(int i = 0; i < upvalues.length; i++) {
+      names.add(getName(i));
+    }
+    return names;
+  }
+
   public UpvalueExpression getExpression(int index) {
     return new UpvalueExpression(getName(index));
   }

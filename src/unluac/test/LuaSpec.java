@@ -29,6 +29,11 @@ public class LuaSpec {
     return "luac" + getVersionString() + getNumberFormatString();
   }
   
+  /** Name of the matching interpreter, e.g. lua5.1. */
+  public String getLuaName() {
+    return "lua" + getVersionString();
+  }
+
   private String getVersionString() {
     if(isDefault) {
       return "";

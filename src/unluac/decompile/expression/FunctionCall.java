@@ -19,6 +19,15 @@ public class FunctionCall extends Expression {
   }
 
   @Override
+  public boolean isMultiline() {
+    if(function.isMultiline()) return true;
+    for(Expression argument : arguments) {
+      if(argument.isMultiline()) return true;
+    }
+    return false;
+  }
+
+  @Override
   public int getConstantIndex() {
     int index = function.getConstantIndex();
     for(Expression argument : arguments) {

@@ -84,19 +84,7 @@ public class TableLiteral extends Expression {
     if(entries.isEmpty()) {
       out.print("{}");
     } else {
-      boolean lineBreak = isList && entries.size() > 5 || isObject && entries.size() > 2 || !isObject;
-      //System.out.println(" -- " + (isList && entries.size() > 5));
-      //System.out.println(" -- " + (isObject && entries.size() > 2));
-      //System.out.println(" -- " + (!isObject));
-      if(!lineBreak) {
-        for(Entry entry : entries) {
-          Expression value = entry.value;
-          if(!(value.isBrief())) {
-            lineBreak = true;
-            break;
-          }
-        }
-      }
+      boolean lineBreak = isMultiline();
       out.print("{");
       if(lineBreak) {
         out.println();
@@ -125,6 +113,16 @@ public class TableLiteral extends Expression {
     }    
   }
   
+  @Override
+  public boolean isMultiline() {
+    if(entries.isEmpty()) return false;
+    if(isList && entries.size() > 5 || isObject && entries.size() > 2 || !isObject) return true;
+    for(Entry entry : entries) {
+      if(!entry.value.isBrief()) return true;
+    }
+    return false;
+  }
+
   private void printEntry(Decompiler d, int index, Output out) {
     Entry entry = entries.get(index);
     Expression key = entry.key;

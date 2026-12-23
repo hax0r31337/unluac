@@ -73,6 +73,10 @@ public class IfThenEndBlock extends Block {
     condition = branch.asExpression(r);
   }
 
+  public Expression getCondition() {
+    return condition;
+  }
+
   // ==== Optimizer fold hooks ====
   // The condition is in head position: it is the first thing evaluated when
   // control reaches this block, so a definition immediately above can fold

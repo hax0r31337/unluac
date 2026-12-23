@@ -1,6 +1,7 @@
 package unluac.decompile.block;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 
 import unluac.Version;
@@ -113,13 +114,20 @@ public class ForBlock extends Block {
   }
 
   @Override
+  public boolean conditionReads(Declaration decl) {
+    return initial.localReadCount(decl) + limit.localReadCount(decl) + step.localReadCount(decl) > 0;
+  }
+
+  @Override
+  public List<Declaration> getLoopVariables() {
+    int variable = function.header.version == Version.LUA50 ? register : register + 3;
+    return Collections.singletonList(r.getDeclaration(variable, begin - 1));
+  }
+
+  @Override
   public void print(Decompiler d, Output out) {
     out.print("for ");
-    if (function.header.version == Version.LUA50) {
-      r.getTarget(register, begin - 1).print(d, out);
-    } else {
-      r.getTarget(register + 3, begin - 1).print(d, out);
-    }
+    out.print(getLoopVariables().get(0).name);
     out.print(" = ");
     initial.print(d, out);
     out.print(", ");

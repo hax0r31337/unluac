@@ -15,6 +15,11 @@ public class TableReference extends Expression {
   }
 
   @Override
+  public boolean isMultiline() {
+    return table.isMultiline() || index.isMultiline();
+  }
+
+  @Override
   public int getConstantIndex() {
     return Math.max(table.getConstantIndex(), index.getConstantIndex());
   }

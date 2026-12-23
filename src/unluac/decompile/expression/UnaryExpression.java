@@ -20,6 +20,21 @@ public class UnaryExpression extends Expression {
   }
   
   @Override
+  public boolean isNegation() {
+    return op.equals("not ");
+  }
+
+  @Override
+  public Expression negate() {
+    return isNegation() ? expression : super.negate();
+  }
+
+  @Override
+  public boolean isMultiline() {
+    return expression.isMultiline();
+  }
+
+  @Override
   public int getConstantIndex() {
     return expression.getConstantIndex();
   }

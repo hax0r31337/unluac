@@ -27,6 +27,13 @@ public class Registers {
    * {@link #isAssignable}.
    */
   private final boolean[][] loopActive;
+  /** For-loop variables declared here, rather than in the function's list. */
+  private final List<Declaration> loopVariables = new ArrayList<Declaration>();
+
+  public List<Declaration> getLoopVariables() {
+    return loopVariables;
+  }
+
   public Registers(int registers, int length, Declaration[] declList, Function f) {
     this.registers = registers;
     this.length = length;
@@ -191,6 +198,7 @@ public class Registers {
       decl = new Declaration("_FORV_" + register + "_", begin, end);
       decl.register = register;
       newDeclaration(decl, register, begin, end);
+      loopVariables.add(decl);
     }
     // Note: forLoopExplicit (unlike forLoop) does not gate isAssignable, so an
     // explicit loop variable reused after the loop is already handled correctly;

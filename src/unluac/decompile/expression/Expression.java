@@ -236,6 +236,24 @@ abstract public class Expression {
     return false;
   }
   
+  /**
+   * The logical negation of this expression as a condition: equivalent in
+   * truthiness, though not necessarily in value.
+   */
+  public Expression negate() {
+    return makeNOT(this);
+  }
+
+  /** Whether this is {@code not x}, or a conjunction or disjunction of those. */
+  public boolean isNegation() {
+    return false;
+  }
+
+  /** Whether this prints on more than one line. */
+  public boolean isMultiline() {
+    return false;
+  }
+
   public int closureUpvalueLine() {
     throw new IllegalStateException();
   }

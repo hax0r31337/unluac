@@ -24,6 +24,35 @@ public class BinaryExpression extends Expression {
   }
   
   @Override
+  public Expression negate() {
+    switch(op) {
+      case "==":
+        return new BinaryExpression("~=", left, right, precedence, associativity);
+      case "~=":
+        return new BinaryExpression("==", left, right, precedence, associativity);
+      // Distributed, as the compiler does to conditions, so that recompiled
+      // output decompiles to the same text.
+      case "and":
+        return new BinaryExpression("or", left.negate(), right.negate(), PRECEDENCE_OR, associativity);
+      case "or":
+        return new BinaryExpression("and", left.negate(), right.negate(), PRECEDENCE_AND, associativity);
+      // Notably, not (a < b) is not a >= b when either is NaN.
+      default:
+        return super.negate();
+    }
+  }
+
+  @Override
+  public boolean isNegation() {
+    return (op.equals("and") || op.equals("or")) && left.isNegation() && right.isNegation();
+  }
+
+  @Override
+  public boolean isMultiline() {
+    return left.isMultiline() || right.isMultiline();
+  }
+
+  @Override
   public int getConstantIndex() {
     return Math.max(left.getConstantIndex(), right.getConstantIndex());
   }

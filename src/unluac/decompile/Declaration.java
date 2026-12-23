@@ -4,7 +4,8 @@ import unluac.parse.LLocal;
 
 public class Declaration {
 
-  public final String name;
+  /** Provisional in a stripped function until {@link Namer} has run. */
+  public String name;
   public final int begin;
   /**
    * Last line of this declaration's scope. Ordinarily fixed at construction,

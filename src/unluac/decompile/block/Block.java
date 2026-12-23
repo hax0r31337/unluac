@@ -1,7 +1,9 @@
 package unluac.decompile.block;
 
+import java.util.Collections;
 import java.util.List;
 
+import unluac.decompile.Declaration;
 import unluac.decompile.Decompiler;
 import unluac.decompile.Registers;
 import unluac.decompile.operation.Operation;
@@ -42,6 +44,16 @@ abstract public class Block extends Statement implements Comparable<Block> {
    */
   public List<Statement> getStatements() {
     return null;
+  }
+
+  /** The variables this block declares in its header, if it is a for loop. */
+  public List<Declaration> getLoopVariables() {
+    return Collections.emptyList();
+  }
+
+  @Override
+  public boolean isMultiline() {
+    return isContainer();
   }
 
   public boolean contains(Block block) {

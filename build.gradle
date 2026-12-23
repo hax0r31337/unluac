@@ -52,7 +52,7 @@ jar {
 // A luac built from the in-tree Lua 5.4 sources takes precedence for 5.4 so
 // the suite exercises exactly that compiler.
 def luacProperties() {
-    def props = System.properties.findAll { it.key.toString().startsWith('luac') }
+    def props = System.properties.findAll { it.key.toString() ==~ /luac?5\..*/ }
     def luac54 = file("$projectDir/bin/lua-5.4.8/luac")
     if(!props.containsKey('luac5.4') && luac54.isFile()) {
         props['luac5.4'] = luac54.absolutePath

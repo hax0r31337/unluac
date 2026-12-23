@@ -28,6 +28,18 @@ public class Assignment extends Statement {
     return targets.get(0).beginsWithParen();
   }
   
+  @Override
+  public boolean isMultiline() {
+    for(Expression value : values) {
+      if(value.isMultiline()) return true;
+    }
+    return false;
+  }
+
+  public List<Target> getTargets() {
+    return targets;
+  }
+
   public Target getFirstTarget() {
     return targets.get(0);
   }

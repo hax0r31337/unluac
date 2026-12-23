@@ -80,6 +80,19 @@ public class IfThenElseBlock extends Block {
     condition = branch.asExpression(r);
   }
 
+  public Expression getCondition() {
+    return condition;
+  }
+
+  /**
+   * Whether the "then" is empty: the jump over the else block is then the
+   * only thing in it, and is falsely detected as a break.
+   */
+  public boolean isThenEmpty() {
+    return statements.isEmpty()
+      || statements.size() == 1 && statements.get(0) instanceof Break && ((Break) statements.get(0)).target == loopback;
+  }
+
   // ==== Optimizer fold hooks ====
   // Same head-position rules as IfThenEndBlock: a fold deletes the definition
   // above, so the then-body must provably never read the local. The else
@@ -120,16 +133,9 @@ public class IfThenElseBlock extends Block {
     out.print(" then");
     out.println();
     out.indent();
-    //Handle the case where the "then" is empty in if-then-else.
-    //The jump over the else block is falsely detected as a break.
-    if(statements.size() == 1 && statements.get(0) instanceof Break) {
-      Break b = (Break) statements.get(0);
-      if(b.target == loopback) {
-        out.dedent();
-        return;
-      }
+    if(!isThenEmpty()) {
+      Statement.printSequence(d, out, statements);
     }
-    Statement.printSequence(d, out, statements);
     out.dedent();
     if(emptyElse) {
       out.println("else");
