@@ -11,31 +11,12 @@ import unluac.parse.LFunction;
 public class ElseEndBlock extends Block {
 
   private final List<Statement> statements;
-  public IfThenElseBlock partner;
   
   public ElseEndBlock(LFunction function, int begin, int end) {
     super(function, begin, end);
     statements = new ArrayList<Statement>(end - begin + 1);
   }
     
-  @Override
-  public int compareTo(Block block) {
-    if(block == partner) {
-      return 1;
-    } else {
-      int result = super.compareTo(block);
-      if(result == 0 && block instanceof ElseEndBlock) {
-        System.out.println("HEY HEY HEY");
-      }
-      return result;
-    }
-  }  
-  
-  @Override
-  public boolean breakable() {
-    return false;
-  }
-  
   @Override
   public boolean isContainer() {
     return true;
@@ -49,16 +30,6 @@ public class ElseEndBlock extends Block {
   @Override
   public List<Statement> getStatements() {
     return statements;
-  }
-
-  @Override
-  public boolean isUnprotected() {
-    return false;
-  }
-
-  @Override
-  public int getLoopback() {
-    throw new IllegalStateException();
   }
 
   // No condition of its own (the partner IfThenElseBlock owns it); exposing

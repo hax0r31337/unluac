@@ -51,7 +51,7 @@ public class Registers {
         decl.register = register;
       }
       for(int line = decl.begin; line <= decl.end; line++) {
-        decls[register][line] = decl;
+        if(decl.isActive(line) || line == decl.begin) decls[register][line] = decl;
       }
     }
     values = new Expression[registers][length + 1];

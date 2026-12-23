@@ -23,6 +23,7 @@ public class Constant {
     reservedWords.add("false");
     reservedWords.add("for");
     reservedWords.add("function");
+    reservedWords.add("goto"); // from 5.2 on, but quoting it is always fine
     reservedWords.add("if");
     reservedWords.add("in");
     reservedWords.add("local");

@@ -5,25 +5,19 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.LinkedList;
 import java.util.List;
-import java.util.ListIterator;
 
 import unluac.Configuration;
 import unluac.Version;
-import unluac.decompile.block.AlwaysLoop;
+import unluac.decompile.analysis.ControlFlowGraph;
 import unluac.decompile.block.Block;
 import unluac.decompile.block.BooleanIndicator;
-import unluac.decompile.block.Break;
 import unluac.decompile.block.CompareBlock;
 import unluac.decompile.block.DoEndBlock;
 import unluac.decompile.block.ElseEndBlock;
 import unluac.decompile.block.ForBlock;
-import unluac.decompile.block.IfThenElseBlock;
-import unluac.decompile.block.IfThenEndBlock;
 import unluac.decompile.block.OuterBlock;
-import unluac.decompile.block.RepeatBlock;
 import unluac.decompile.block.SetBlock;
 import unluac.decompile.block.TForBlock;
-import unluac.decompile.block.WhileBlock;
 import unluac.decompile.branch.AndBranch;
 import unluac.decompile.branch.AssignNode;
 import unluac.decompile.branch.Branch;
@@ -121,7 +115,7 @@ public class Decompiler {
     tforTarget = function.header.version.getTForTarget();
     forTarget = function.header.version.getForTarget();
     kflag = function.header.version.usesConstantFlag();
-    tforInternal = function.header.version.getTForInternalRegisters();
+    tforInternal = function.header.dialect.tforInternal;
     closeJump = function.header.version.usesCloseJump();
     mainChunk = parentDecls == null;
     if(function.stripped) {
@@ -133,21 +127,6 @@ public class Decompiler {
     } else {
       namer = null;
     }
-  }
-  
-  /**
-   * Whether the JMP at {@code line} exists only for its upvalue-close side
-   * effect (5.2/5.3 JMP with A != 0): either it jumps to the very next
-   * instruction, or luac merged it into the loop's back jump that follows
-   * it, leaving two consecutive jumps to the loop head. Such a jump must
-   * not read as a break or as a loop of its own.
-   */
-  private boolean isCloseOnlyJump(int line) {
-    if(code.offset(line) == 0) return true;
-    if(closeJump && code.A(line) != 0 && line + 1 <= length && code.op(line + 1) == Op.JMP) {
-      return line + 1 + code.offset(line) == line + 2 + code.offset(line + 1);
-    }
-    return false;
   }
   
   // ==== Version-dependent operand decoding ====
@@ -262,7 +241,7 @@ public class Decompiler {
     boolean flip = false;
     int mm = metamethodLine(line);
     if(mm >= 0 && code.op(mm) == Op.MMBINI) {
-      String eventOp = eventOperator(code.C(mm));
+      String eventOp = eventOperator(code.C(mm) - function.header.dialect.eventShift);
       if(eventOp != null) {
         op = eventOp;
         value = code.sB(mm);
@@ -378,8 +357,7 @@ public class Decompiler {
     r = new Registers(registers, length, declList, f);
     markCapturedDeclarations();
     findReverseTargets();
-    handleBranches(true);
-    outer = handleBranches(false);
+    outer = handleBranches();
     processSequence(1, length);
     resolveBlocks(outer);
     if(!getConfiguration().verbatim) {
@@ -421,6 +399,9 @@ public class Decompiler {
   }
   
   public void print(Output out) {
+    if(structurer.getProblem() != null) {
+      out.println("-- unluac: " + structurer.getProblem());
+    }
     handleInitialDeclares(out);
     outer.print(this, out);
   }
@@ -494,12 +475,7 @@ public class Decompiler {
         operations.add(new RegisterSet(line, A, new ConstantExpression(new Constant(LBoolean.LTRUE), -1)));
         break;
       case LOADNIL: {
-        int maximum;
-        if(function.header.version.usesOldLoadNilEncoding()) {
-          maximum = B;
-        } else {
-          maximum = A + B;
-        }
+        int maximum = lastNil(line);
         while(A <= maximum) {
           operations.add(new RegisterSet(line, A, Expression.NIL));
           A++;
@@ -832,17 +808,13 @@ public class Decompiler {
    * code (they cannot be mid-expression).
    */
   boolean[] reverseTarget;
-  /** Lines that some JMP, in either direction, goes to. */
-  private boolean[] jumpTarget;
 
   private void findReverseTargets() {
     reverseTarget = new boolean[length + 1];
     Arrays.fill(reverseTarget, false);
-    jumpTarget = new boolean[length + 1];
     for(int line = 1; line <= length; line++) {
       if(code.op(line) == Op.JMP) {
         int target = line + 1 + code.offset(line);
-        jumpTarget[target] = true;
         if(target <= line) reverseTarget[target] = true;
       }
     }
@@ -1012,6 +984,8 @@ public class Decompiler {
         int C = code.C(line);
         if(isConstantC(line)) {
           return false;
+        } else if(code.op(line) != Op.SETTABUP && r.isNewLocal(code.A(line), line - 1)) {
+          return false; // the table is what the assignment declares
         } else {
           return !r.isLocal(C, line);
         }
@@ -1070,61 +1044,61 @@ public class Decompiler {
   }
   
   private ArrayList<Block> blocks;
+  private Structurer structurer;
+
+  /**
+   * The table stores that belong to a table constructor: those into a
+   * temporary that still holds a new table.
+   */
+  private boolean[] findConstructorStores() {
+    boolean[] stores = new boolean[length + 1];
+    boolean[] isNewTable = new boolean[registers + 1];
+    for(int line = 1; line <= length; line++) {
+      int A = code.A(line);
+      switch(code.op(line)) {
+        case NEWTABLE:
+        case NEWTABLE50:
+          isNewTable[A] = true;
+          break;
+        case SETTABLE:
+        case SETI:
+        case SETFIELD:
+          stores[line] = A < isNewTable.length && isNewTable[A] && !r.isLocal(A, line);
+          break;
+        case SELF:
+        case LOADNIL:
+        case CALL:
+        case VARARG:
+          // These write several registers, or all from A on.
+          for(int register = A; register < isNewTable.length; register++) {
+            isNewTable[register] = false;
+          }
+          break;
+        default: {
+          int register = getAssignment(line);
+          if(register >= 0 && register < isNewTable.length) isNewTable[register] = false;
+          break;
+        }
+      }
+    }
+    return stores;
+  }
   
-  private OuterBlock handleBranches(boolean first) {
-    List<Block> oldBlocks = blocks;
+  /**
+   * Finds the function's blocks. The scan here pairs up for loops and builds
+   * the expressions that are compiled to jumps ({@code a and b},
+   * {@code x = a < b}); the {@link Structurer} makes statements of the rest.
+   */
+  private OuterBlock handleBranches() {
     blocks = new ArrayList<Block>();
     OuterBlock outer = new OuterBlock(function, length);
     blocks.add(outer);
-    boolean[] isBreak = new boolean[length + 1];
-    // A synthesized break (5.2-style collapsed `if cond then break end`) sits
-    // on a line whose real instruction is something else (the loop's closing
-    // jump or FORLOOP). It participates in isBreak so the JMP handler doesn't
-    // double-parse its line, but checks that ask "is this instruction a break
-    // JMP" (while-vs-repeat discrimination, ends-with-break detection) must
-    // ignore it.
-    boolean[] syntheticBreak = new boolean[length + 1];
-    boolean[] loopRemoved = new boolean[length + 1];
-    if(!first) {
-      for(Block block : oldBlocks) {
-        if(block instanceof AlwaysLoop) {
-          blocks.add(block);
-        }
-        if(block instanceof Break) {
-          blocks.add(block);
-          isBreak[block.begin] = true;
-          if(((Break) block).synthetic) {
-            syntheticBreak[block.begin] = true;
-          }
-        }
-      }
-      List<Block> delete = new LinkedList<Block>();
-      for(Block block : blocks) {
-        if(block instanceof AlwaysLoop) {
-          for(Block block2 : blocks) {
-            if(block != block2) {
-              if(block.begin == block2.begin) {
-                if(block.end < block2.end) {
-                  delete.add(block);
-                  loopRemoved[block.end - 1] = true;
-                } else {
-                  delete.add(block2);
-                  loopRemoved[block2.end - 1] = true;
-                }
-              }
-            }
-          }
-        }
-      }
-      for(Block block : delete) {
-        blocks.remove(block);
-      }
-    }
+    structurer = new Structurer(function, code, r);
+    ControlFlowGraph cfg = new ControlFlowGraph(function, code);
+    boolean[] constructorStore = findConstructorStores();
     skip = new boolean[length + 1];
     Stack<Branch> stack = new Stack<Branch>();
     boolean reduce = false;
-    boolean testset = false;
-    int testsetend = -1;
     for(int line = 1; line <= length; line++) {
       if(!skip[line]) {
         switch(code.op(line)) {
@@ -1179,22 +1153,18 @@ public class Decompiler {
             continue;
           }
           case TEST:
-            stack.push(new TestNode(code.A(line), testFlag(line), line, line + 2, conditionTarget(line + 1)));
+            stack.push(new TestNode(code.A(line), testFlag(line), line, line + 2, testTarget(line + 1, false)));
             skip[line + 1] = true;
             continue;
           case TESTSET:
-            testset = true;
-            testsetend = conditionTarget(line + 1);
-            stack.push(new TestSetNode(code.A(line), code.B(line), testFlag(line), line, line + 2, testsetend));
+            stack.push(new TestSetNode(code.A(line), code.B(line), testFlag(line), line, line + 2, testTarget(line + 1, true)));
             skip[line + 1] = true;            
             continue;
           case TEST50:
             if(code.A(line) == code.B(line)) {
               stack.push(new TestNode(code.A(line), code.C(line) != 0, line, line + 2, conditionTarget(line + 1)));
             } else {
-              testset = true;
-              testsetend = conditionTarget(line + 1);
-              stack.push(new TestSetNode( code.A(line), code.B(line), code.C(line) != 0, line, line + 2, testsetend));
+              stack.push(new TestSetNode(code.A(line), code.B(line), code.C(line) != 0, line, line + 2, conditionTarget(line + 1)));
             }
             skip[line + 1] = true;
             continue;
@@ -1217,6 +1187,7 @@ public class Decompiler {
               }
               skip[tline] = true;
               skip[tline + 1] = true;
+              structurer.addForLoop(line, tline, tline + 2);
               blocks.add(new TForBlock(function, line + 1, tline + 2, A, C, r));
             } else if(code.op(tline) == forTarget && !skip[tline]) {
               int A = code.A(tline);
@@ -1225,70 +1196,28 @@ public class Decompiler {
               r.setInternalLoopVariable(A + 1, tline, line + 1, setupStart);
               r.setInternalLoopVariable(A + 2, tline, line + 1, setupStart);
               skip[tline] = true;
+              structurer.addForLoop(line, tline, tline + 1);
               blocks.add(new ForBlock(function, line + 1, tline + 1, A, r));
-            } else if(code.offset(line) == 2 && code.isLoadBoolSkip(line + 1)) {
+            } else if(isBooleanIndicator(line)) {
               /* This is the tail of a boolean set with a compare node and assign node */
               blocks.add(new BooleanIndicator(function, line));
-            } else if(code.op(tline) == Op.JMP && code.offset(tline) + tline == line) {
-              if(first)
-                blocks.add(new AlwaysLoop(function, line, tline+1));
-              skip[tline] = true;
             } else {
-              /*
-              for(Block block : blocks) {
-                if(!block.breakable() && block.end == tline) {
-                  block.end = line;
-                }
-              }
-              */
-              if(isCloseOnlyJump(line)) {
-                /* Exists only for its upvalue-close side effect. */
-              } else if(isAfterFinalContinue(line)) {
-                /* `else break end`: the condition was threaded past the
-                 * break, straight to the loop exit. */
-              } else if(isFinalContinue(line)) {
-                /* The jump over such an else, threaded to the loop head. */
-              } else if(first || loopRemoved[line] || reverseTarget[line+1]) {
-                if(!isBreak[line]) {
-                  if(tline > line) {
-                    isBreak[line] = true;
-                    blocks.add(new Break(function, line, tline));
-                  } else {
-                    Block enclosing = enclosingBreakableBlock(line);
-                    if(enclosing != null && enclosing.breakable() && code.op(enclosing.end) == Op.JMP && code.offset(enclosing.end) + enclosing.end + 1 == tline) {
-                      isBreak[line] = true;
-                      blocks.add(new Break(function, line, enclosing.end));
-                    } else {
-                      /* The same loop may already be represented by an
-                       * AlwaysLoop carried over from the first pass; adding
-                       * it again would print a doubled `while true do`
-                       * whose break only exits the inner copy. */
-                      boolean duplicate = false;
-                      for(Block block : blocks) {
-                        if(block instanceof AlwaysLoop && block.begin == tline && block.end == line + 1) {
-                          duplicate = true;
-                          break;
-                        }
-                      }
-                      if(!duplicate) {
-                        blocks.add(new AlwaysLoop(function, tline, line + 1));
-                      }
-                    }
-                    
-                  }
-                }
-              }
+              structurer.addJump(line);
             }
             break;
           }
           case FORPREP: {
             reduce = true;
+            structurer.addForLoop(line, line + 1 + code.offset(line), line + 2 + code.offset(line));
             blocks.add(new ForBlock(function, line + 1, line + 2 + code.offset(line), code.A(line), r));
             skip[line + 1 + code.offset(line)] = true;
             int setupStart = loopSetupStart(line, code.A(line));
-            r.setInternalLoopVariable(code.A(line), line, line + 2 + code.offset(line), setupStart);
-            r.setInternalLoopVariable(code.A(line) + 1, line, line + 2 + code.offset(line), setupStart);
-            r.setInternalLoopVariable(code.A(line) + 2, line, line + 2 + code.offset(line), setupStart);
+            int stateEnd = line + 2 + code.offset(line);
+            // (Here too, a modified 5.4 can end the scope after a CLOSE.)
+            if(kflag && stateEnd <= length && code.op(stateEnd) == Op.CLOSE) stateEnd++;
+            for(int i = 0; i < 3; i++) {
+              r.setInternalLoopVariable(code.A(line) + i, line, stateEnd, setupStart);
+            }
             r.setExplicitLoopVariable(code.A(line) + 3, line, line + 2 + code.offset(line));
             break;
           }
@@ -1305,8 +1234,12 @@ public class Decompiler {
               // 5.4: TFORPREP jumps forward to TFORCALL; TFORLOOP follows it.
               // Four hidden registers (iterator, state, control, closing value)
               // precede the declared variables.
+              // A modified 5.4 (see Dialect) has five, and ends their scope
+              // after the CLOSE that follows the loop instead of before it.
+              boolean closed = tforInternal > function.header.version.getTForInternalRegisters()
+                  && tline + 2 <= length && code.op(tline + 2) == Op.CLOSE;
               for(int i = 0; i < tforInternal; i++) {
-                r.setInternalLoopVariable(A + i, tline, line + 1, setupStart);
+                r.setInternalLoopVariable(A + i, closed ? tline + 1 : tline, line + 1, setupStart);
               }
               for(int index = 1; index <= C; index++) {
                 r.setExplicitLoopVariable(A + tforInternal - 1 + index, line, tline + 2);
@@ -1322,11 +1255,15 @@ public class Decompiler {
             }
             skip[tline] = true;
             skip[tline + 1] = true;
+            structurer.addForLoop(line, tline, tline + 2);
             blocks.add(new TForBlock(function, line + 1, tline + 2, A, C, r));
             break;
           }
           default:
-            reduce = isStatement(line);
+            if(!cfg.isPhantom(line) && !constructorStore[line] && isStatement(line)) {
+              structurer.addStatement(line);
+              reduce = true;
+            }
             break;
         }
       }
@@ -1334,17 +1271,37 @@ public class Decompiler {
       if((line + 1) <= length && reverseTarget[line + 1]) {
         reduce = true;
       }
-      if(testset && testsetend == line + 1) {
-        reduce = true;
+      // At the end of a value, what is left on the stack may belong to the value
+      // of a larger expression that this one is a part of.
+      boolean isValueEnd = false;
+      if(!reduce) {
+        for(int i = 0; i < stack.size(); i++) {
+          if(stack.get(i) instanceof TestSetNode && stack.get(i).end == line + 1) isValueEnd = true;
+        }
+        // (The last test of an expression always leads to the end of it.)
+        if(stack.size() > 1 && stack.peek() instanceof TestNode && stack.peek().end == line + 1
+            && line + 1 <= length && !code.isLoadBool(line + 1)) {
+          isValueEnd = true;
+        }
+        // (So does the pair of booleans that a comparison selects from.)
+        if(stack.size() > 1 && line > 1 && code.isLoadBool(line) && code.isLoadBoolSkip(line - 1)
+            && stack.peek().end <= line + 1) {
+          isValueEnd = true;
+        }
+        reduce = isValueEnd;
       }
       if(stack.isEmpty()) {
         reduce = false;
       }
       if(reduce) {
         reduce = false;
-        Stack<Branch> conditions = new Stack<Branch>();
-        Stack<Stack<Branch>> backups = new Stack<Stack<Branch>>();
+        LinkedList<Block> values = new LinkedList<Block>();
+        int[] lines = new int[stack.size()];
+        for(int i = 0; i < lines.length; i++) {
+          lines[i] = stack.get(i).line;
+        }
         do {
+          Branch cond;
           boolean isAssignNode = stack.peek() instanceof TestSetNode;
           int assignEnd = stack.peek().end;
           boolean compareCorrect = false;
@@ -1369,25 +1326,25 @@ public class Decompiler {
               }
               compareCorrect = true;
             }
-          } else if(assignEnd - 3 >= 1 && code.isLoadBoolSkip(assignEnd - 2) && code.op(assignEnd - 3) == Op.JMP && code.offset(assignEnd - 3) == 2) {
+          } else if(isBooleanIndicator(assignEnd - 3)) {
             if(stack.peek() instanceof TestNode) {
               TestNode node = (TestNode) stack.peek();
               if(node.test == code.A(assignEnd - 2)) {
                 isAssignNode = true;
               }
             }
-          } else if(assignEnd - 2 >= 1 && code.isLoadBoolSkip(assignEnd - 1) && code.op(assignEnd - 2) == Op.JMP && code.offset(assignEnd - 2) == 2) {
+          } else if(isBooleanIndicator(assignEnd - 2)) {
             if(stack.peek() instanceof TestNode) {
               isAssignNode = true;
               assignEnd += 1;
             }
-          } else if(assignEnd - 1 >= 1 && assignEnd <= length && code.isLoadBoolSkip(assignEnd) && code.op(assignEnd - 1) == Op.JMP && code.offset(assignEnd - 1) == 2) {
+          } else if(isBooleanIndicator(assignEnd - 1)) {
             if(stack.peek() instanceof TestNode) {
               isAssignNode = true;
               assignEnd += 2;
             }
-          } else if(assignEnd - 1 >= 1 && r.isLocal(getAssignment(assignEnd - 1), assignEnd - 1) && assignEnd > stack.peek().line) {
-            Declaration decl = r.getDeclaration(getAssignment(assignEnd - 1), assignEnd - 1);
+          } else if(assignEnd - 1 >= 1 && r.isLocal(getValueRegister(assignEnd - 1), assignEnd - 1) && assignEnd > stack.peek().line) {
+            Declaration decl = r.getDeclaration(getValueRegister(assignEnd - 1), assignEnd - 1);
             if(decl.begin == assignEnd - 1 && decl.end > assignEnd - 1) {
               isAssignNode = true;
             }
@@ -1397,148 +1354,52 @@ public class Decompiler {
             int begin = stack.peek().begin;
             assignEnd = begin + 2;
             int target = code.A(begin);
-            conditions.push(popCompareSetCondition(stack, assignEnd, target));
-            conditions.peek().setTarget = target;
-            conditions.peek().end = assignEnd;
-            conditions.peek().begin = begin;
+            cond = popCompareSetCondition(stack, assignEnd, target);
+            cond.setTarget = target;
+            cond.end = assignEnd;
+            cond.begin = begin;
           } else if(isAssignNode) {
             backup = null;
             int target = stack.peek().setTarget;
             int begin = stack.peek().begin;
-            conditions.push(popSetCondition(stack, assignEnd, target));
-            conditions.peek().setTarget = target;
-            conditions.peek().end = assignEnd;
-            conditions.peek().begin = begin;
+            cond = popSetCondition(stack, assignEnd, target);
+            cond.setTarget = target;
+            cond.end = assignEnd;
+            cond.begin = begin;
           } else {
             backup = new Stack<Branch>();
-            conditions.push(popCondition(stack));
-            backup.reverse();
-          }
-          backups.push(backup);
-        } while(!stack.isEmpty());
-        do {
-          Branch cond = conditions.pop();
-          Stack<Branch> backup = backups.pop();
-          int breakTarget = breakTarget(cond.begin);
-          boolean breakable = (breakTarget >= 1);
-          if(breakable && code.op(breakTarget) == Op.JMP && breakTarget != cond.end) {
-            breakTarget += 1 + code.offset(breakTarget);
-          }
-          if(breakable && breakTarget == cond.end && !cond.isSet) {
-            Block immediateEnclosing = enclosingBlock(cond.begin);
-            Block breakableEnclosing = enclosingBreakableBlock(cond.begin);
-            int loopstart = immediateEnclosing.end;
-            if(immediateEnclosing == breakableEnclosing) loopstart--;
-            boolean foundBreak = false;
-            for(int iline = loopstart; iline >= Math.max(cond.begin, immediateEnclosing.begin); iline--) {
-              if(code.op(iline) == Op.JMP && iline + 1 + code.offset(iline) == breakTarget) {
-                cond.end = iline;
-                foundBreak = true;
-                break;
-              }
-            }
-            if(!foundBreak) {
-              addCollapsedBreak(cond, breakTarget, isBreak, syntheticBreak, backup);
-              continue;
-            }
-          }
-          /* A branch has a tail if the instruction just before the end target is JMP */
-          boolean hasTail = cond.end >= 2 && code.op(cond.end - 1) == Op.JMP;
-          /* This is the target of the tail JMP */
-          int tail = hasTail ? cond.end + code.offset(cond.end - 1) : -1;
-          int originalTail = tail;
-          Block enclosing = enclosingUnprotectedBlock(cond.begin);
-          /* Checking enclosing unprotected block to undo JMP redirects. */
-          if(enclosing != null) {
-            //System.err.println("loopback: " + enclosing.getLoopback());
-            //System.err.println("cond.end: " + cond.end);
-            //System.err.println("tail    : " + tail);
-            if(enclosing.getLoopback() == cond.end) {
-              cond.end = enclosing.end - 1;
-              hasTail = cond.end >= 2 && code.op(cond.end - 1) == Op.JMP;
-              tail = hasTail ? cond.end + code.offset(cond.end - 1) : -1;
-            }
-            if(hasTail && enclosing.getLoopback() == tail) {
-              tail = enclosing.end - 1;
-            }
+            cond = popCondition(stack);
           }
           if(cond.isSet) {
             boolean empty = cond.begin == cond.end;
-            if(code.op(cond.begin) == Op.JMP && code.offset(cond.begin) == 2 && code.isLoadBoolSkip(cond.begin + 1)) {
+            if(isBooleanIndicator(cond.begin)) {
               empty = true;
             }
-            blocks.add(new SetBlock(function, cond, cond.setTarget, line, cond.begin, cond.end, empty, r));
+            structurer.addValue(lines[stack.size()], cond.end);
+            values.addFirst(new SetBlock(function, cond, cond.setTarget, line, cond.begin, cond.end, empty, r));
           } else if(code.isLoadBoolSkip(cond.begin)) {
             int begin = cond.begin;
             int target = code.A(begin);
             if(!code.loadBoolValue(begin)) {
               cond = cond.invert();
             }
-            blocks.add(new CompareBlock(function, begin, begin + 2, target, cond));
-          } else if(cond.end < cond.begin) {
-            if(isBreak[cond.end - 1] && !syntheticBreak[cond.end - 1]) {
-              skip[cond.end - 1] = true;
-              blocks.add(new WhileBlock(function, cond.invert(), originalTail, r));
-            } else {
-              blocks.add(new RepeatBlock(function, cond, r));
-            }
-          } else if(hasTail) {
-            boolean isEndCondJump = isConditionalOp(code.op(cond.end - 2));
-            if(tail > cond.end || (tail == cond.end && !isEndCondJump)) {
-              Op op = code.op(tail - 1);
-              int sbx = code.offset(tail - 1);
-              int loopback2 = tail + sbx;
-              boolean isBreakableLoopEnd = function.header.version.isBreakableLoopEnd(op);
-              if(isBreakableLoopEnd && loopback2 <= cond.begin && !(isBreak[tail - 1] && !syntheticBreak[tail - 1])) {
-                /* (ends with break) */
-                blocks.add(new IfThenEndBlock(function, cond, backup, r));
-              } else {
-                skip[cond.end - 1] = true; //Skip the JMP over the else block
-                boolean emptyElse = tail == cond.end;
-                IfThenElseBlock ifthen = new IfThenElseBlock(function, cond, originalTail, emptyElse, r);
-                blocks.add(ifthen);
-                
-                if(!emptyElse) {
-                  ElseEndBlock elseend = new ElseEndBlock(function, cond.end, tail);
-                  blocks.add(elseend);
-                }
-              }
-            } else {
-              int loopback = tail;
-              boolean existsStatement = false;
-              for(int sl = loopback; sl < cond.begin; sl++) {
-                if(!skip[sl] && isStatement(sl)) {
-                  existsStatement = true;
-                  break;
-                }
-              }
-              if(loopback < cond.begin && existsStatement && !isEndCondJump && hasLaterBackJump(cond.end, loopback)) {
-                /* The loop goes on past the condition's target, so that is
-                 * not its exit: this is an if-else ending the loop body, with
-                 * the jump over the else threaded to the loop head. Only the
-                 * first pass gets here; the second knows the whole loop and
-                 * undoes the redirect above. */
-                blocks.add(new IfThenEndBlock(function, cond, backup, r));
-              } else if(loopback < cond.begin && existsStatement) {
-                /* 5.2-style `if cond then break end` inside a while/repeat
-                 * whose block does not exist yet (conditions pop innermost
-                 * first): the condition's false-edge lands one past the
-                 * enclosing loop's backward jump, i.e. at the loop exit --
-                 * only a collapsed break jumps there. */
-                addCollapsedBreak(cond, cond.end, isBreak, syntheticBreak, backup);
-              } else if(loopback >= cond.begin || existsStatement) {
-                blocks.add(new IfThenEndBlock(function, cond, backup, r));
-              } else {
-                skip[cond.end - 1] = true;
-                blocks.add(new WhileBlock(function, cond, originalTail, r));
-              }
-            }
+            structurer.addValue(lines[stack.size()], begin + 2);
+            values.addFirst(new CompareBlock(function, begin, begin + 2, target, cond));
           } else {
-            blocks.add(new IfThenEndBlock(function, cond, backup, r));
+            while(!backup.isEmpty()) {
+              structurer.addCondition(backup.pop());
+            }
           }
-        } while(!conditions.isEmpty());
+        } while(!stack.isEmpty() && !(isValueEnd && stack.peek().end > line + 1));
+        blocks.addAll(values);
       }
     }
+    if(!function.stripped) {
+      for(Declaration decl : declList) {
+        structurer.addScopeEnd(decl.end);
+      }
+    }
+    blocks.addAll(structurer.structure());
     // Chain-derived locals (Phase 3) carry a tight [begin, end] from
     // def-use analysis, computed before blocks existed. Snap each such scope
     // out to the innermost existing block that already covers the whole live
@@ -1575,23 +1436,43 @@ public class Decompiler {
               break;
             }
           }
+          // The range of a variable inferred from its uses can end inside a
+          // later block, such as the first branch of an if-else; a do..end
+          // can't, and the variable may as well stay visible after its last use.
+          boolean crosses = block.begin > decl.begin && block.begin <= decl.end && block.end > decl.end + 1;
+          boolean splitsElse = block instanceof ElseEndBlock && block.begin == decl.end + 1;
+          if(crosses || splitsElse) {
+            needsDoEnd = false;
+            break;
+          }
+        }
+        if(needsDoEnd && decl.activityLimit >= 0) {
+          // (An inferred variable that is never used needs no block, nor can a
+          // block end while a variable declared in it is still in use.)
+          // A condition that uses it is printed by the statement after it.
+          needsDoEnd = decl.begin < decl.end && !code.isConditional(decl.end)
+            && !(decl.end > 1 && code.isConditional(decl.end - 1));
+          for(Declaration other : declList) {
+            if(other != decl && !other.forLoop && !other.forLoopExplicit
+                && other.begin >= decl.begin && other.begin <= decl.end && other.end > decl.end) {
+              needsDoEnd = false;
+              break;
+            }
+          }
         }
         if(needsDoEnd) {
           //Without accounting for the order of declarations, we might
           //create another do..end block later that would eliminate the
           //need for this one. But order of decls should fix this.
-          blocks.add(new DoEndBlock(function, decl.begin, decl.end + 1));
+          int begin = decl.begin;
+          for(Block block : blocks) {
+            // The assignment is made at the end of its value's block.
+            if(!block.isContainer() && block.contains(decl.begin) && block.end <= decl.end + 1) {
+              begin = Math.min(begin, block.begin);
+            }
+          }
+          blocks.add(new DoEndBlock(function, begin, decl.end + 1));
         }
-      }
-    }
-    // Remove breaks that were later parsed as else jumps. Only JMP-derived
-    // breaks qualify: a synthesized break (5.2-style collapsed
-    // `if cond then break end`) has no JMP of its own and must survive.
-    ListIterator<Block> iter = blocks.listIterator();
-    while(iter.hasNext()) {
-      Block block = iter.next();
-      if(skip[block.begin] && block instanceof Break && !((Break) block).synthetic) {
-        iter.remove();
       }
     }
     Collections.sort(blocks);
@@ -1611,31 +1492,14 @@ public class Decompiler {
   private int loopSetupStart(int prepLine, int base) {
     int line = prepLine;
     while(line - 1 >= 1 && code.writesOnlyAtOrAbove(line - 1, base)) {
+      if(code.op(line - 1) == Op.JMP) {
+        // One that does not lead to the loop is a statement before it.
+        int target = conditionTarget(line - 1);
+        if(target < line || target > prepLine) break;
+      }
       line--;
     }
     return line;
-  }
-  
-  /** Whether the opcode is a conditional skip (always followed by a JMP). */
-  private static boolean isConditionalOp(Op op) {
-    if(op == null) return false;
-    switch(op) {
-      case EQ:
-      case LT:
-      case LE:
-      case TEST:
-      case TESTSET:
-      case TEST50:
-      case EQK:
-      case EQI:
-      case LTI:
-      case LEI:
-      case GTI:
-      case GEI:
-        return true;
-      default:
-        return false;
-    }
   }
   
   /**
@@ -1654,191 +1518,66 @@ public class Decompiler {
       if(closeJump && op == Op.JMP && code.A(se) != 0) return true;
     }
     // A 5.2/5.3 repeat-until whose body has captured locals: the exit path's
-    // no-op close-JMP sits just after the loop, and the locals' debug scope
-    // extends through it.
+    // close-JMP sits just after the loop, and the locals' debug scope extends
+    // through it. (It is a no-op unless it was merged with a jump after it.)
     if(se + 1 == end && closeJump && end >= 1 && end <= length && code.op(end) == Op.JMP
-        && code.A(end) != 0 && code.offset(end) == 0) {
+        && code.A(end) != 0) {
       return true;
     }
     return false;
   }
   
-  private int breakTarget(int line) {
-    int tline = Integer.MAX_VALUE;
-    for(Block block : blocks) {
-      if(block.breakable() && block.contains(line)) {
-        tline = Math.min(tline, block.end);
-      }
-    }
-    if(tline == Integer.MAX_VALUE) return -1;
-    return tline;
-  }
+  /** Collects the nodes that {@link #popCondition} takes off its stack. */
+  private Stack<Branch> backup;
   
-  private Block enclosingBlock(int line) {
-    //Assumes the outer block is first
-    Block outer = blocks.get(0);
-    Block enclosing = outer;
-    for(int i = 1; i < blocks.size(); i++) {
-      Block next = blocks.get(i);
-      if(next.isContainer() && enclosing.contains(next) && next.contains(line) && !next.loopRedirectAdjustment) {
-        enclosing = next;
-      }
-    }
-    return enclosing;
-  }
-  
-  private Block enclosingBlock(Block block) {
-    //Assumes the outer block is first
-    Block outer = blocks.get(0);
-    Block enclosing = outer;
-    for(int i = 1; i < blocks.size(); i++) {
-      Block next = blocks.get(i);
-      if(next == block) continue;
-      if(next.contains(block) && enclosing.contains(next)) {
-        enclosing = next;
-      }
-    }
-    return enclosing;
-  }
-  
-  private Block enclosingBreakableBlock(int line) {
-    Block outer = blocks.get(0);
-    Block enclosing = outer;
-    for(int i = 1; i < blocks.size(); i++) {
-      Block next = blocks.get(i);
-      if(enclosing.contains(next) && next.contains(line) && next.breakable() && !next.loopRedirectAdjustment) {
-        enclosing = next;
-      }
-    }
-    return enclosing == outer ? null : enclosing;
-  }
-  
-  /**
-   * Reconstructs a 5.2-style collapsed {@code if cond then break end}: luac's
-   * jump-to-jump optimization deletes the separate break JMP, leaving the
-   * condition jump itself targeting the loop exit with inverted sense, so no
-   * instruction remains for the JMP handler to mark as a break. Synthesizes
-   * an inverted, empty if holding a synthetic {@link Break}. Both blocks must
-   * pop at a non-skipped line or processSequence drops their statements, so
-   * they sit just before the first line that stays real; the loop's closing
-   * jump ({@code breakTarget - 1}) is treated as skipped because the
-   * enclosing while may only mark it later.
-   */
-  private void addCollapsedBreak(Branch cond, int breakTarget, boolean[] isBreak, boolean[] syntheticBreak, Stack<Branch> backup) {
-    int at = cond.begin;
-    while(at <= length && (skip[at] || at == breakTarget - 1)) at++;
-    Branch inverted = cond.invert();
-    inverted.begin = at;
-    inverted.end = at;
-    if(!isBreak[at - 1]) {
-      isBreak[at - 1] = true;
-      Break synthesized = new Break(function, at - 1, breakTarget);
-      synthesized.synthetic = true;
-      blocks.add(synthesized);
-    }
-    blocks.add(new IfThenEndBlock(function, inverted, backup, r));
-  }
-
-  /** Whether the JMP at {@code line} can never execute. */
-  private boolean isDeadJump(int line) {
-    if(code.op(line) != Op.JMP || line < 2 || jumpTarget[line]) return false;
-    switch(code.op(line - 1)) {
-      case JMP:
-        // Both a failed condition and the end of a 5.0/5.1 generic for
-        // skip the JMP that follows them.
-        return line < 3 || !isConditionalOp(code.op(line - 2)) && code.op(line - 2) != Op.TFORLOOP;
-      case RETURN:
-      case RETURN0:
-      case RETURN1:
-        return true;
-      default:
-        return false;
-    }
-  }
-
-  /**
-   * Whether the JMP at {@code line} goes to the head of the enclosing while
-   * loop with nothing but dead jumps left in its body.
-   */
-  private boolean isFinalContinue(int line) {
-    int target = line + 1 + code.offset(line);
-    Block enclosing = enclosingBreakableBlock(line);
-    if(enclosing == null || !enclosing.isUnprotected() || enclosing.getLoopback() != target) return false;
-    for(int l = line + 1; l < enclosing.end - 1; l++) {
-      if(!isDeadJump(l)) return false;
-    }
-    return true;
-  }
-
-  /**
-   * Whether {@code line} is one of the dead jumps after such a JMP, in the
-   * same loop. (The JMP may also be what closes an inner loop; a break right
-   * after that is unreachable only because the inner loop's exit was threaded
-   * through it, and still belongs to the outer loop.)
-   */
-  private boolean isAfterFinalContinue(int line) {
-    int l = line;
-    while(isDeadJump(l) && code.offset(l) >= 0) l--;
-    return l < line && code.op(l) == Op.JMP && isFinalContinue(l)
-      && line < enclosingBreakableBlock(l).end - 1;
-  }
-
-  /**
-   * Whether an unconditional jump at or after {@code line} goes back to
-   * {@code target}. (A conditional one closes a repeat loop, whose body's
-   * jumps are never threaded to its head.)
-   */
-  private boolean hasLaterBackJump(int line, int target) {
-    for(int l = line; l <= length; l++) {
-      if(code.op(l) == Op.JMP && l + 1 + code.offset(l) == target && !isConditionalOp(code.op(l - 1))) {
-        return true;
-      }
-    }
-    return false;
-  }
-
-  private Block enclosingUnprotectedBlock(int line) {
-    //Assumes the outer block is first
-    Block outer = blocks.get(0);
-    Block enclosing = outer;
-    for(int i = 1; i < blocks.size(); i++) {
-      Block next = blocks.get(i);
-      if(enclosing.contains(next) && next.contains(line) && next.isUnprotected() && !next.loopRedirectAdjustment) {
-        enclosing = next;
-      }
-    }
-    return enclosing == outer ? null : enclosing;
-  }
-  
-  private static Stack<Branch> backup;
-  
-  /**
-   * The target of the JMP that follows a conditional at {@code jmpLine}.
-   *
-   * Sees through the exit fix-up luac 5.4 emits for a repeat-until whose
-   * body has captured locals (lparser.c repeatstat): instead of the
-   * condition jumping straight back to the loop start, the layout is
-   * <pre>
-   *   cond; JMP -> L2          -- repeat (condition false)
-   *   CLOSE; JMP -> exit       -- fall through: leave the loop
-   *   L2: CLOSE; JMP -> start  -- close the body's upvalues, then repeat
-   * </pre>
-   * Reporting the loop start as the condition's target lets the ordinary
-   * backward-jump rule build the RepeatBlock; the two JMPs of the fix-up are
-   * then skipped so they are not mistaken for a break and an infinite loop.
-   */
+  /** The target of the JMP that follows a conditional at {@code jmpLine}. */
   private int conditionTarget(int jmpLine) {
-    int tline = jmpLine + 1 + code.offset(jmpLine);
-    if(kflag && tline >= 3 && tline + 1 <= length
-        && code.op(tline) == Op.CLOSE
-        && code.op(tline + 1) == Op.JMP && code.offset(tline + 1) < 0
-        && code.op(tline - 1) == Op.JMP && code.offset(tline - 1) == 2
-        && code.op(tline - 2) == Op.CLOSE) {
-      skip[tline - 1] = true;
-      skip[tline + 1] = true;
-      return tline + 2 + code.offset(tline + 1);
+    return jmpLine + 1 + code.offset(jmpLine);
+  }
+
+  /**
+   * The same for a TEST or TESTSET, which may be part of an expression like
+   * {@code x = a and b}. Its jump goes to the end of the expression, but if
+   * another jump follows there, luac 5.4 makes it go to that one's target.
+   */
+  private int testTarget(int jmpLine, boolean isValue) {
+    int target = conditionTarget(jmpLine);
+    if(!kflag) return target;
+    int innerEnd = 0;
+    for(int line = jmpLine + 1; line <= length && line != target; line++) {
+      if(code.op(line) == Op.JMP) {
+        if(code.isConditional(line - 1)) {
+          if(finalTarget(line) != finalTarget(target)) innerEnd = Math.max(innerEnd, conditionTarget(line));
+          continue;
+        }
+        if(isBooleanIndicator(line)) continue;
+        // (If something in between skips this jump, it belongs to an if-else.)
+        boolean isEnd = finalTarget(line) == finalTarget(target) && innerEnd <= line
+          && (isValue || line - 1 > jmpLine && getAssignment(line - 1) == code.A(jmpLine - 1));
+        return isEnd ? line : target;
+      }
+      if(!isValue && isStatement(line) && getAssignment(line) != code.A(jmpLine - 1)) break;
     }
-    return tline;
+    return target;
+  }
+
+  /** Where control that reaches {@code line} ends up after following jumps. */
+  private int finalTarget(int line) {
+    // (luac follows no more than 100 jumps, as they may be circular.)
+    for(int i = 0; i < 100 && line <= length && code.op(line) == Op.JMP; i++) {
+      line += 1 + code.offset(line);
+    }
+    return line;
+  }
+
+  /**
+   * Whether this is the JMP that skips the two boolean loads at the end of an
+   * expression like {@code a < b and c}. In 5.4 it may lead further, see
+   * {@link #testTarget}.
+   */
+  public boolean isBooleanIndicator(int line) {
+    if(line < 1 || line >= length || code.op(line) != Op.JMP || !code.isLoadBoolSkip(line + 1)) return false;
+    return code.offset(line) == 2 || kflag && line > 1 && !code.isConditional(line - 1);
   }
   
   /**
@@ -1960,6 +1699,8 @@ public class Decompiler {
           //System.err.println("break");
           break;
         }
+        // A comparison that skips this operand, to the one after it.
+        if(branch instanceof TestSetNode && nend == begin) ninvert = !invert;
       }
       int addr;
       if(ninvert == invert) {
@@ -1983,7 +1724,10 @@ public class Decompiler {
         }
         branch.end = nend;
       } else {
-        if(!(branch instanceof TestSetNode)) {
+        // (A test that leads to the end selects its operand as the value, so it
+        // can't be a part of this operand's condition.)
+        boolean isOperand = next instanceof TestNode && next.end == assignEnd;
+        if(!(branch instanceof TestSetNode) && !isOperand) {
           stack.push(branch);
           branch = popCondition(stack);
         }
@@ -1996,6 +1740,11 @@ public class Decompiler {
     return branch;
   }
   
+  /** The last register that the LOADNIL at {@code line} sets. */
+  private int lastNil(int line) {
+    return function.header.version.usesOldLoadNilEncoding() ? code.B(line) : code.A(line) + code.B(line);
+  }
+
   private boolean isStatement(int line) {
     return isStatement(line, -1);
   }
@@ -2052,7 +1801,7 @@ public class Decompiler {
       case CLOSURE:
         return r.isLocal(code.A(line), line) || code.A(line) == testRegister;
       case LOADNIL:
-        for(int register = code.A(line); register <= code.B(line); register++) {
+        for(int register = code.A(line); register <= lastNil(line); register++) {
           if(r.isLocal(register, line)) {
             return true;
           }
@@ -2134,6 +1883,31 @@ public class Decompiler {
    * Returns the single register assigned to at the line or
    * -1 if no register or multiple registers is/are assigned to.
    */
+  /**
+   * The register that holds the value completed at {@code line}, or -1. Like
+   * {@link #getAssignment}, but the last instruction of a value may only add
+   * to it: a store in a table constructor, or what follows a NEWTABLE
+   * (EXTRAARG) or an arithmetic instruction (MMBIN) in 5.4.
+   */
+  private int getValueRegister(int line) {
+    while(line > 1 && isSuffix(line)) line--;
+    if(code.isTableStore(line)) {
+      int table = code.A(line);
+      for(int l = line - 1; l >= 1; l--) {
+        Op op = code.op(l);
+        if((op == Op.NEWTABLE || op == Op.NEWTABLE50) && code.A(l) == table) return table;
+        if(!code.isTableStore(l) && !code.writesOnlyAtOrAbove(l, table + 1)) break;
+      }
+      return -1;
+    }
+    return getAssignment(line);
+  }
+
+  private boolean isSuffix(int line) {
+    Op op = code.op(line);
+    return op == Op.EXTRAARG || op == Op.MMBIN || op == Op.MMBINI || op == Op.MMBINK;
+  }
+
   private int getAssignment(int line) {
     switch(code.op(line)) {
       case MOVE:
@@ -2186,11 +1960,7 @@ public class Decompiler {
       case CLOSURE:
         return code.A(line);
       case LOADNIL:
-        if(code.A(line) == code.B(line)) {
-          return code.A(line);
-        } else {
-          return -1;
-        }
+        return lastNil(line) == code.A(line) ? code.A(line) : -1;
       case SETGLOBAL:
       case SETUPVAL:
       case SETTABUP:

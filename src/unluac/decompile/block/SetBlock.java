@@ -1,7 +1,6 @@
 package unluac.decompile.block;
 
 import unluac.decompile.Decompiler;
-import unluac.decompile.Op;
 import unluac.decompile.Output;
 import unluac.decompile.Registers;
 import unluac.decompile.branch.Branch;
@@ -42,16 +41,6 @@ public class SetBlock extends Block {
   }
 
   @Override
-  public boolean isUnprotected() {
-    return false;
-  }
-
-  @Override
-  public int getLoopback() {
-    throw new IllegalStateException();
-  }
-
-  @Override
   public void print(Decompiler d, Output out) {
     if(assign != null && assign.getFirstTarget() != null) {
       Assignment assignOut = new Assignment(assign.getFirstTarget(), getValue());
@@ -62,11 +51,6 @@ public class SetBlock extends Block {
     }
   } 
 
-  @Override
-  public boolean breakable() {
-    return false;
-  }
-  
   @Override
   public boolean isContainer() {
     return false;
@@ -114,9 +98,15 @@ public class SetBlock extends Block {
               break;
             }
           }
+          if(expr == null && target >= 0) {
+            // The last instruction doesn't set a register if it only completes
+            // the value: a store in a table constructor, or what 5.4 has after
+            // a NEWTABLE (EXTRAARG) or an arithmetic instruction (MMBIN).
+            expr = r.getValue(target, branch.end);
+          }
           if(branch.end - 2 >= 1 && d.code.isLoadBoolSkip(branch.end - 2)) {
             int target = d.code.A(branch.end - 2);
-            if(branch.end - 3 >= 1 && d.code.op(branch.end - 3) == Op.JMP && d.code.offset(branch.end - 3) == 2) {
+            if(d.isBooleanIndicator(branch.end - 3)) {
               //System.out.println("-- Dropped boolean expression operand");
               expr = r.getValue(target, branch.end - 2);
             } else {
@@ -137,9 +127,7 @@ public class SetBlock extends Block {
             //.print(new Output());
             //System.out.println();
           } else {
-            System.out.println("-- fail " + (branch.end - 1));
-            System.out.println(expr);
-            System.out.println(target);
+            throw new IllegalStateException("No value for the condition that ends at " + branch.end);
           }
           return null;
         }

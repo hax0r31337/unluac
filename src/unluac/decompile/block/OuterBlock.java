@@ -29,23 +29,8 @@ public class OuterBlock extends Block {
   }
 
   @Override
-  public boolean breakable() {
-    return false;
-  }
-  
-  @Override
   public boolean isContainer() {
     return true;
-  }
-  
-  @Override
-  public boolean isUnprotected() {
-    return false;
-  }
-  
-  @Override
-  public int getLoopback() {
-    throw new IllegalStateException();
   }
   
   @Override

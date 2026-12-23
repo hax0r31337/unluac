@@ -8,6 +8,7 @@ import unluac.decompile.block.Block;
 import unluac.decompile.block.Break;
 import unluac.decompile.block.DoEndBlock;
 import unluac.decompile.block.ElseEndBlock;
+import unluac.decompile.block.Goto;
 import unluac.decompile.block.IfThenElseBlock;
 import unluac.decompile.block.IfThenEndBlock;
 import unluac.decompile.block.RepeatBlock;
@@ -81,7 +82,6 @@ public class Restructurer {
         stmts.set(i, makeIf(((IfThenEndBlock) stmt).getCondition(), body, null));
       } else if(stmt instanceof IfThenElseBlock) {
         IfThenElseBlock ifThen = (IfThenElseBlock) stmt;
-        if(ifThen.isThenEmpty()) body.clear();
         List<Statement> elseBody = null;
         if(i + 1 < stmts.size() && stmts.get(i + 1) instanceof ElseEndBlock) {
           elseBody = ((ElseEndBlock) stmts.remove(i + 1)).getStatements();
@@ -237,7 +237,7 @@ public class Restructurer {
   private static boolean exits(List<Statement> stmts) {
     if(stmts.isEmpty()) return false;
     Statement stmt = stmts.get(stmts.size() - 1);
-    if(stmt instanceof Return || stmt instanceof Break) return true;
+    if(stmt instanceof Return || stmt instanceof Break || stmt instanceof Goto) return true;
     if(stmt instanceof DoEndBlock) return exits(((DoEndBlock) stmt).getStatements());
     if(stmt instanceof IfStatement) {
       IfStatement s = (IfStatement) stmt;

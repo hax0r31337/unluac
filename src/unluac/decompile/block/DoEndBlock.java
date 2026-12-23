@@ -28,25 +28,10 @@ public class DoEndBlock extends Block {
   }
 
   @Override
-  public boolean breakable() {
-    return false;
-  }
-  
-  @Override
   public boolean isContainer() {
     return true;
   }
   
-  @Override
-  public boolean isUnprotected() {
-    return false;
-  }
-
-  @Override
-  public int getLoopback() {
-    throw new IllegalStateException();
-  }
-
   // A do-end block evaluates its body exactly once with no condition, so its
   // read count is simply the body's -- this lets the Optimizer's deadness
   // scan see through it.

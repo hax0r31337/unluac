@@ -30,6 +30,18 @@ public class Declaration {
    * Used to snap chain-derived scopes to enclosing block scope ends.
    */
   public int activityLimit = -1;
+
+  /**
+   * The lines where the register really holds this variable, if it had to be
+   * declared up front although the register has other uses before or after.
+   */
+  public int activeBegin = 0;
+  public int activeEnd = Integer.MAX_VALUE;
+
+  /** Whether the register holds this variable at the line. */
+  public boolean isActive(int line) {
+    return line >= begin && line <= end && line >= activeBegin && line <= activeEnd;
+  }
   
   /**
    * Whether some closure in this function captures this variable as an

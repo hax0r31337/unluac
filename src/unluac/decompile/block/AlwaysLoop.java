@@ -23,23 +23,8 @@ public class AlwaysLoop extends Block {
   }
   
   @Override
-  public boolean breakable() {
-    return true;
-  }
-  
-  @Override
   public boolean isContainer() {
     return true;
-  }
-  
-  @Override
-  public boolean isUnprotected() {
-    return true;
-  }
-  
-  @Override
-  public int getLoopback() {
-    return begin;
   }
   
   @Override

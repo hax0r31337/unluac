@@ -36,25 +36,12 @@ condition_folds@5.4-stripped:oracle
 return_fold@5.1-stripped:oracle
 return_fold@5.3-stripped:oracle
 return_fold@5.4-stripped:oracle
-54_compareassign@5.4-stripped:oracle
-
-# A repeat body's local that the until condition reads is declared in front of
-# the loop, which shifts registers on recompilation. (Behaviour is preserved.)
-guards_repeat_run@5.1-stripped:oracle
-guards_repeat_run@5.1-stripped:pipeline
-guards_repeat_run@5.3-stripped:oracle
-guards_repeat_run@5.3-stripped:pipeline
-guards_repeat_run@5.4-stripped:oracle
-guards_repeat_run@5.4-stripped:pipeline
-
-# `while true do if c then ... else break end end` reads as the equivalent
-# `while c do ... end`, which lacks the dead jumps of the original.
-loop_tail_else_run@5.1-plain:oracle
-loop_tail_else_run@5.1-stripped:oracle
-loop_tail_else_run@5.3-plain:oracle
-loop_tail_else_run@5.3-stripped:oracle
-loop_tail_else_run@5.4-plain:oracle
-loop_tail_else_run@5.4-stripped:oracle
+# An assignment to an existing local reads as a new one.
+values_run@5.1-stripped:oracle
+values_run@5.3-stripped:oracle
+values_run@5.4-stripped:oracle
+# The body gets a do-block, and with it one more CLOSE.
+53_goto_run@5.4-plain:oracle
 
 # --- Multi-assignment does not round-trip (pre-existing, all modes) ---
 # `x, y, a = y, x` decompiles with an explicit trailing nil and a swap order

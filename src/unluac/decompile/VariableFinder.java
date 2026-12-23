@@ -79,6 +79,10 @@ public class VariableFinder {
       decl.register = chain.register;
       decl.registerFixed = true;
       decl.activityLimit = chain.begin == 0 ? -1 : chain.activityLimit;
+      if(chain.begin == 0) {
+        decl.activeBegin = chain.activeBegin;
+        decl.activeEnd = chain.activeEnd;
+      }
       declList.add(decl);
     }
     return declList.toArray(new Declaration[declList.size()]);

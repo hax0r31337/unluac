@@ -26,23 +26,8 @@ public class CompareBlock extends Block {
   }
 
   @Override
-  public boolean breakable() {
-    return false;
-  }
-  
-  @Override
   public void addStatement(Statement statement) {
     /* Do nothing */
-  }
-
-  @Override
-  public boolean isUnprotected() {
-    return false;
-  }
-
-  @Override
-  public int getLoopback() {
-    throw new IllegalStateException();
   }
 
   @Override

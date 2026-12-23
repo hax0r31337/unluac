@@ -18,9 +18,11 @@ public class Upvalues {
         if(upvalue.instack) {
           if(parentDecls != null) {
             for(Declaration decl : parentDecls) {
-              if(decl.register == upvalue.idx && line >= decl.begin && line < decl.end) {
+              if(decl.register == upvalue.idx && decl.isActive(line)) {
                 upvalue.name = decl.name;
-                break;
+                // The capture can be the last use of an inferred variable, but
+                // one that continues after it takes precedence.
+                if(line < decl.end) break;
               }
             }
           }

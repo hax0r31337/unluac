@@ -34,11 +34,6 @@ public class TForBlock extends Block {
   }
 
   @Override
-  public boolean breakable() {
-    return true;
-  }
-
-  @Override
   public boolean isContainer() {
     return true;
   }
@@ -53,22 +48,12 @@ public class TForBlock extends Block {
     return statements;
   }
 
-  @Override
-  public boolean isUnprotected() {
-    return false;
-  }
-
-  @Override
-  public int getLoopback() {
-    throw new IllegalStateException();
-  }
-
   /** Register of the first declared loop variable. */
   private int explicitStart() {
     if(function.header.version == Version.LUA50) {
       return register + 2;
     }
-    return register + function.header.version.getTForInternalRegisters();
+    return register + function.header.dialect.tforInternal;
   }
 
   @Override
@@ -76,7 +61,7 @@ public class TForBlock extends Block {
     // The iterator/state/control values (plus, in 5.4, the closing value); a
     // multi-value expression (a call or vararg) supplies every remaining slot,
     // so the list stops there.
-    int slots = function.header.version == Version.LUA50 ? 3 : function.header.version.getTForInternalRegisters();
+    int slots = function.header.version == Version.LUA50 ? 3 : function.header.dialect.tforInternal;
     for(int i = 0; i < slots; i++) {
       Expression value = r.getValue(register + i, begin - 1);
       iterators.add(value);

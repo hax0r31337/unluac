@@ -62,6 +62,9 @@ public class LifetimeAnalysis {
      * the register's next activity); used to snap local scopes to enclosing
      * block scope ends without colliding with the register's next chain. */
     public int activityLimit;
+    /** If {@code begin} is 0: the lines where the register holds the variable. */
+    public int activeBegin;
+    public int activeEnd;
     public final List<Integer> defs = new ArrayList<Integer>();
     public final List<Integer> uses = new ArrayList<Integer>();
     /** Use flags parallel to {@link #uses}. */
@@ -153,7 +156,7 @@ public class LifetimeAnalysis {
     this.tforTarget = version.getTForTarget();
     this.oldLoadNil = version.usesOldLoadNilEncoding();
     this.kflag = version.usesConstantFlag();
-    this.tforInternal = version.getTForInternalRegisters();
+    this.tforInternal = function.header.dialect.tforInternal;
     this.closeJump = version.usesCloseJump();
     this.defRegs = new int[length + 1][];
     this.defFlags = new int[length + 1][];
@@ -170,6 +173,7 @@ public class LifetimeAnalysis {
     collectEffects();
     indexDefSites();
     resolveUses();
+    findValueRegions();
     markGapCrossings();
     return buildChains();
   }
@@ -495,6 +499,7 @@ public class LifetimeAnalysis {
         use(A + 1, 0);
         use(A + 2, 0);
         def(A, DEF_LOOP);
+        if(kflag) def(A + 3, DEF_LOOP); // 5.4: enters the body directly
         break;
       case FORLOOP:
         def(A, DEF_LOOP);
@@ -641,10 +646,8 @@ public class LifetimeAnalysis {
 
   private int defSiteAt(int register, int line) {
     int[] lines = defLines[register];
-    for(int i = 1; i < lines.length; i++) {
-      if(lines[i] == line) return i;
-    }
-    return -1;
+    int site = java.util.Arrays.binarySearch(lines, 1, lines.length, line);
+    return site < 0 ? -1 : site;
   }
 
   private int find(int register, int site) {
@@ -681,6 +684,9 @@ public class LifetimeAnalysis {
       int siteCount = defLines[register].length;
       BitSet[] in = new BitSet[blockCount];
       BitSet[] out = new BitSet[blockCount];
+      // A TESTSET (which ends its block) only sets its register if it goes on
+      // to the JMP after it; what holds if it skips that, where different.
+      BitSet[] outSkip = new BitSet[blockCount];
       for(int i = 0; i < blockCount; i++) {
         in[i] = new BitSet(siteCount);
         out[i] = new BitSet(siteCount);
@@ -693,20 +699,31 @@ public class LifetimeAnalysis {
           BitSet newIn = new BitSet(siteCount);
           if(block.index == 0) newIn.set(0);
           for(BasicBlock pred : block.predecessors) {
-            newIn.or(out[pred.index]);
+            boolean skips = outSkip[pred.index] != null && block.begin == pred.end + 2;
+            newIn.or(skips ? outSkip[pred.index] : out[pred.index]);
           }
           in[block.index] = newIn;
           BitSet newOut = (BitSet) newIn.clone();
+          BitSet newSkip = null;
           int lastDef = -1;
           for(int line = block.begin; line <= block.end; line++) {
             int site = hasDef(register, line) ? defSiteAt(register, line) : -1;
-            if(site >= 0) lastDef = site;
+            if(site < 0) continue;
+            if(line == block.end && code.isConditional(line)) {
+              newSkip = (BitSet) newIn.clone();
+              if(lastDef >= 0) {
+                newSkip.clear();
+                newSkip.set(lastDef);
+              }
+            }
+            lastDef = site;
           }
           if(lastDef >= 0) {
             newOut.clear();
             newOut.set(lastDef);
           }
-          if(!newOut.equals(out[block.index])) {
+          if(!newOut.equals(out[block.index]) || newSkip != null && !newSkip.equals(outSkip[block.index])) {
+            outSkip[block.index] = newSkip;
             out[block.index] = newOut;
             changed = true;
           }
@@ -747,9 +764,257 @@ public class LifetimeAnalysis {
     return false;
   }
 
+  // ==== Expressions compiled to jumps ====
+
+  /**
+   * An expression like {@code a.b and c or d}, evaluated by the lines
+   * [begin, end) into {@link #register}. Although it writes that register
+   * several times and tests it in between, only the final value is ever a
+   * variable or an operand.
+   */
+  private static class ValueRegion {
+    final int register;
+    final int begin;
+    /** The line that sets the register for the last time. */
+    final int last;
+    final int end;
+
+    ValueRegion(int register, int begin, int last, int end) {
+      this.register = register;
+      this.begin = begin;
+      this.last = last;
+      this.end = end;
+    }
+
+    boolean contains(int line) {
+      return begin <= line && line < end;
+    }
+  }
+
+  /** The region that ends right before each line, or null. */
+  private ValueRegion[] regionBefore;
+  /** The first line from each one on that a region ends before. */
+  private int[] nextRegion;
+  /** The longest region that starts at each line, or null. */
+  private ValueRegion[] regionFrom;
+
+  /** Tests in a region of a value that the region itself computed. */
+  private boolean[] operandTest;
+  /** Stores by the constructor of a table that is an operand of a region's value. */
+  private boolean[] operandStore;
+
+  private void findValueRegions() {
+    regionBefore = new ValueRegion[length + 2];
+    regionFrom = new ValueRegion[length + 2];
+    operandTest = new boolean[length + 2];
+    operandStore = new boolean[length + 2];
+    int[] firstJumpTo = new int[length + 2];
+    for(int line = length; line >= 1; line--) {
+      if(code.op(line) == Op.JMP) {
+        int target = line + 1 + code.offset(line);
+        if(target >= 1 && target <= length) firstJumpTo[target] = line;
+      }
+    }
+    int[][] webLastUse = new int[registers][];
+    for(int register = 0; register < registers; register++) {
+      webLastUse[register] = new int[defLines[register].length];
+    }
+    for(int line = 1; line <= length; line++) {
+      for(int i = 0; i < useRegs[line].length; i++) {
+        int register = useRegs[line][i];
+        webLastUse[register][find(register, webAtUse[line][i])] = line;
+      }
+    }
+    boolean[] tried = new boolean[length + 2];
+    for(int line = 1; line < length; line++) {
+      if(code.isLoadBoolSkip(line)) {
+        tried[Math.min(line + 2, length + 1)] = true;
+      } else if(!cfg.isPhantom(line) && code.isConditional(line)) {
+        int end = line + 2 + code.offset(line + 1);
+        if(end > line + 2) tried[Math.min(end, length + 1)] = true;
+      }
+    }
+    // (A value inside of another one ends first, and is needed to judge that.)
+    for(int end = 1; end <= length; end++) {
+      if(!tried[end]) continue;
+      ValueRegion region = findValueRegion(end, firstJumpTo, webLastUse);
+      if(region == null) continue;
+      regionBefore[end] = region;
+      regionFrom[region.begin] = region;
+      int result = defSiteAt(region.register, region.last);
+      if(webLastUse[region.register][find(region.register, result)] == 0) {
+        // Nothing reads the value, so nothing has shown yet that the operands
+        // are all assigned to the same variable.
+        for(int l = region.begin; l < end; l++) {
+          if(cfg.isPhantom(l) || !hasDef(region.register, l)) continue;
+          int site = defSiteAt(region.register, l);
+          int lastUse = webLastUse[region.register][find(region.register, site)];
+          if(lastUse == 0 || lastUse < end && isTestOf(lastUse, region.register)
+              && lastUse + 2 + code.offset(lastUse + 1) == end) {
+            union(region.register, result, site);
+          }
+        }
+      }
+      boolean defined = false;
+      for(int l = region.begin; l < end; l++) {
+        if(defined && isTestOf(l, region.register)) operandTest[l] = true;
+        if(defined && code.isTableStore(l) && code.A(l) == region.register) operandStore[l] = true;
+        defined |= hasDef(region.register, l);
+      }
+    }
+    nextRegion = new int[length + 3];
+    nextRegion[length + 2] = nextRegion[length + 1] = length + 1;
+    for(int line = length; line >= 0; line--) {
+      nextRegion[line] = regionBefore[line] != null ? line : nextRegion[line + 1];
+    }
+  }
+
+  private ValueRegion findValueRegion(int end, int[] firstJumpTo, int[][] webLastUse) {
+    int last = end - 1;
+    while(last > 0 && (cfg.isPhantom(last) || isSuffix(last))) last--;
+    int start = last;
+    if(last >= 1 && code.isTableStore(last)) {
+      // A table's constructor continues after the table is created.
+      int table = code.A(last);
+      while(last >= 1 && !(isNewTable(last) && code.A(last) == table)) {
+        if(!code.isTableStore(last) && !code.writesOnlyAtOrAbove(last, table + 1)) return null;
+        last--;
+      }
+    }
+    if(last < 1 || defRegs[last].length != 1) return null;
+    int register = defRegs[last][0];
+    // Extend it backwards as far as there is nothing but expression code. It
+    // can begin wherever nothing from before jumps into the middle of it.
+    int begin = -1;
+    int firstSource = end;
+    boolean hasTest = false;
+    for(int line = start; line >= 1; line--) {
+      // The booleans a comparison chooses from (one may be unreachable).
+      if(code.isLoadBoolSkip(line)) hasTest = true;
+      if(cfg.isPhantom(line)) continue;
+      if(!code.writesOnlyAtOrAbove(line, register)
+          && !(code.isTableStore(line) && code.A(line) >= register && storesToNewTable(line))) break;
+      if(code.op(line) == Op.JMP) {
+        int target = line + 1 + code.offset(line);
+        if(target > end || target <= line) break;
+        // Within an expression, a jump would skip the test of an operand that
+        // it already decides. This one comes from an if-statement before it.
+        if(target < end && isTestOf(target, register) && code.op(target) != Op.TESTSET) break;
+        // Without a test, only the last operand skips something: the booleans
+        // of comparisons that come after it.
+        if(!(line > 1 && code.isConditional(line - 1)) && !code.isLoadBoolSkip(line + 1)) break;
+        // The evaluation only ends early with the operand it just tested.
+        if(target == end && line > 1 && code.isConditional(line - 1)) {
+          if(!isTestOf(line - 1, register)) break;
+          hasTest = true;
+        }
+      }
+      if(line != last && !isConsumed(line, register, last, end, webLastUse)) break;
+      // (Nor can it begin with a test of what the register already contains.)
+      boolean testsEarlier = isTestOf(line, register) && code.op(line) != Op.TESTSET;
+      if(hasTest && firstSource >= line && !testsEarlier && !(line > 1 && code.isConditional(line - 1))) {
+        begin = line;
+      }
+      if(firstJumpTo[line] != 0) firstSource = Math.min(firstSource, firstJumpTo[line]);
+    }
+    return begin < 0 ? null : new ValueRegion(register, begin, last, end);
+  }
+
+  /** Whether a table store can be a constructor's; other ones are statements. */
+  private boolean storesToNewTable(int line) {
+    int table = code.A(line);
+    int site = java.util.Arrays.binarySearch(defLines[table], line);
+    int before = (site < 0 ? -site - 1 : site) - 1;
+    return before > 0 && isNewTable(defLines[table][before]);
+  }
+
+  /** Whether the line only completes the instruction before it. */
+  private boolean isSuffix(int line) {
+    Op op = code.op(line);
+    return op == Op.EXTRAARG || op == Op.MMBIN || op == Op.MMBINI || op == Op.MMBINK;
+  }
+
+  /** Whether a conditional tests the register, or puts what it tests there. */
+  private boolean isTestOf(int line, int register) {
+    Op op = code.op(line);
+    return (op == Op.TEST || op == Op.TESTSET || op == Op.TEST50) && code.A(line) == register;
+  }
+
+  /**
+   * Whether what {@code line} defines is used by the rest of the expression
+   * that ends with {@code last}, and nowhere else.
+   */
+  private boolean isConsumed(int line, int result, int last, int end, int[][] webLastUse) {
+    boolean isTest = isTestOf(line, result) && code.op(line) != Op.TESTSET;
+    if(isTest || hasDef(result, line) && !isNewTable(line)) {
+      // An operand is read once, by a test or as part of a larger one, and
+      // then the next operand replaces it. Otherwise it is a variable's value.
+      int reads = isTest ? 1 : 0;
+      for(int next = line + 1; next < end; next++) {
+        if(cfg.isPhantom(next)) continue;
+        for(int register : useRegs[next]) {
+          if(register == result && ++reads > 1) return false;
+        }
+        if(hasDef(result, next)) break;
+      }
+    }
+    for(int register : defRegs[line]) {
+      int web = find(register, defSiteAt(register, line));
+      if(register == result && web == find(result, defSiteAt(result, last))) continue;
+      // So is a value that is read more than once.
+      int reads = 0;
+      for(int next = line + 1; next < end && reads < 2; next++) {
+        for(int i = 0; i < useRegs[next].length; i++) {
+          if(useRegs[next][i] != register || find(register, webAtUse[next][i]) != web) continue;
+          if((useFlags[next][i] & USE_STORE) != 0 && isNewTable(line)) continue;
+          if(isOperandTest(register, next) || operandStore[next]) continue;
+          // Only a variable is copied to pass it on; an operand is computed
+          // where it is needed.
+          if(code.op(next) == Op.MOVE && code.A(next) > register) return false;
+          reads++;
+        }
+      }
+      if(reads > 1) return false;
+      if(webLastUse[register][web] >= end) return false;
+      if(webLastUse[register][web] <= line && code.op(line) != Op.TESTSET && !code.isLoadBool(line)) return false;
+    }
+    return true;
+  }
+
+  /**
+   * Whether the use at {@code line} only decides which operand of an
+   * expression becomes its value.
+   */
+  private boolean isOperandTest(int register, int line) {
+    return operandTest[line] && isTestOf(line, register);
+  }
+
+  /** The region that computes the chain's first value, or null. */
+  private ValueRegion getFirstRegion(Chain chain) {
+    int first = Integer.MAX_VALUE;
+    int last = 0;
+    if(chain.defs.isEmpty()) return null;
+    for(int line : chain.defs) {
+      first = Math.min(first, line);
+      last = Math.max(last, line);
+    }
+    ValueRegion best = null;
+    for(int end = nextRegion[first + 1]; end <= length; end = nextRegion[end + 1]) {
+      ValueRegion region = regionBefore[end];
+      if(region.last > last) break;
+      if(region.register == chain.register && region.contains(first)
+          && chain.defs.contains(region.last)) {
+        best = region;
+      }
+    }
+    return best;
+  }
+
   // ==== Statement-boundary detection (contiguity walk) ====
 
   private boolean[][] gapCrossing; // [register][web root]
+  /** Stores by a table constructor. */
+  private boolean[] constructorStore;
 
   /**
    * For every consuming line, walk backwards through its basic block
@@ -760,6 +1025,14 @@ public class LifetimeAnalysis {
    * inlining it would move its computation across other statements.
    */
   private void markGapCrossings() {
+    constructorStore = new boolean[length + 1];
+    for(int line = 1; line <= length; line++) {
+      if(!isNewTable(line)) continue;
+      int end = findConstructorEnd(code.A(line), line);
+      for(int store = line + 1; store <= end; store++) {
+        if(code.isTableStore(store) && code.A(store) == code.A(line)) constructorStore[store] = true;
+      }
+    }
     gapCrossing = new boolean[registers][];
     for(int register = 0; register < registers; register++) {
       gapCrossing[register] = new boolean[defLines[register].length];
@@ -776,7 +1049,28 @@ public class LifetimeAnalysis {
         }
       }
       int pline = line - 1;
-      while(pendingCount > 0 && pline >= block.begin) {
+      // (Where the table of a constructor comes from has no influence, and
+      // looking for that from each of its stores would take forever.)
+      int table = constructorStore[line] ? code.A(line) : -1;
+      while(pendingCount > (table >= 0 && pending[table] ? 1 : 0) && pline >= 1) {
+        if(pline < block.begin) {
+          // An operand with jumps of its own is still part of the expression.
+          ValueRegion region = regionBefore[block.begin];
+          if(region == null || !pending[region.register]) break;
+          pending[region.register] = false;
+          pendingCount--;
+          for(int l = region.begin; l < region.end; l++) {
+            for(int register : useRegs[l]) {
+              if(register < region.register && !pending[register]) {
+                pending[register] = true;
+                pendingCount++;
+              }
+            }
+          }
+          block = cfg.blockAt(region.begin);
+          pline = region.begin - 1;
+          continue;
+        }
         if(!cfg.isPhantom(pline)) {
           boolean contributes = false;
           for(int register : defRegs[pline]) {
@@ -824,6 +1118,8 @@ public class LifetimeAnalysis {
     for(int l = Math.max(1, pline + 1); l <= line; l++) {
       int[] regs = useRegs[l];
       for(int i = 0; i < regs.length; i++) {
+        // (A constructor's store does not end the expression with the table.)
+        if(constructorStore[l] && (useFlags[l][i] & USE_STORE) != 0) continue;
         if(regs[i] == register) {
           gapCrossing[register][find(register, webAtUse[l][i])] = true;
         }
@@ -836,7 +1132,6 @@ public class LifetimeAnalysis {
   private List<Chain> buildChains() {
     List<Chain> chains = new ArrayList<Chain>();
     chainOf = new Chain[registers][];
-    int[] closeLevel = findCloseLevels();
     for(int register = 0; register < registers; register++) {
       // Parameters keep a single whole-register chain.
       if(register < paramCount) {
@@ -844,7 +1139,7 @@ public class LifetimeAnalysis {
           union(register, 0, site);
         }
       } else if(capturedRegister[register]) {
-        unionCapturedRegions(register, closeLevel);
+        unionCapturedDefs(register);
       }
       int siteCount = defLines[register].length;
       Chain[] byRoot = new Chain[siteCount];
@@ -890,6 +1185,7 @@ public class LifetimeAnalysis {
         chains.add(chain);
       }
     }
+    mergeUninitializedLocals(chains);
     mergeOverlappingLocals(chains);
     computeRanges(chains);
     return chains;
@@ -937,12 +1233,20 @@ public class LifetimeAnalysis {
       return;
     }
     int reads = readCount(chain);
-    if((flags & DEF_SET) != 0) {
+    ValueRegion region = getFirstRegion(chain);
+    if(region != null) {
+      for(int line : chain.defs) {
+        if(!region.contains(line)) region = null;
+        if(region == null) break;
+      }
+    }
+    if((flags & DEF_SET) != 0 || region != null) {
       // A TESTSET/compare-set group writes its target from several branch
       // arms that merge at the consumer; branch structure machinery (SetBlock
       // and friends) reassembles it as one expression, so multi-def and
       // cross-block do not disqualify inlining here.
-      chain.kind = (reads == 1) ? Chain.TEMP : Chain.LOCAL;
+      // (Without a region around all of them, they are separate assignments.)
+      chain.kind = reads == 1 && region != null && !gapCrossing[register][root] ? Chain.TEMP : Chain.LOCAL;
       return;
     }
     if(reads != 1 || chain.defs.size() != 1 || (flags & DEF_MULTI) != 0) {
@@ -955,7 +1259,8 @@ public class LifetimeAnalysis {
     }
     int defLine = chain.defs.get(0);
     int useLine = chain.uses.get(0);
-    if(useLine <= defLine || cfg.blockAt(defLine) != cfg.blockAt(useLine)) {
+    // (A use in another block is fine if only operands' jumps lie between.)
+    if(useLine <= defLine) {
       chain.kind = Chain.LOCAL;
       return;
     }
@@ -963,93 +1268,52 @@ public class LifetimeAnalysis {
   }
 
   /**
-   * Per line, the lowest register whose upvalue is closed there at a block
-   * end, or -1: CLOSE A (5.0/5.1, 5.4), or a 5.2/5.3 close-JMP (A != 0, A - 1
-   * being the level) that does not leave the block (offset <= 0: the no-op
-   * JMP at a block end or a loop's back jump). A close that jumps out --
-   * 5.0/5.1 CLOSE followed by a forward JMP, a 5.2/5.3 forward close-JMP,
-   * i.e. a break -- is not a scope boundary for the code that follows it.
+   * Joins the definitions that a closure can observe with the variable it
+   * captured. A closure refers to the register itself, so every write from the
+   * capture on is to the same variable -- until luac closes the register's
+   * upvalue, where the block that declared the variable is left; after that
+   * the register is reused. So the writes to join are those that control can
+   * reach from the capture without passing a close. (Writes from before the
+   * capture belong to the variable only if their value reaches it, in which
+   * case they are in its web already.) For-loop bookkeeping writes stay
+   * separate LOOP chains: the loop machinery owns them, and folding them in
+   * would turn the variable into loop scratch.
    */
-  private int[] findCloseLevels() {
-    int[] level = new int[length + 1];
-    java.util.Arrays.fill(level, -1);
+  private void unionCapturedDefs(int register) {
     for(int line = 1; line <= length; line++) {
-      Op op = code.op(line);
-      if(op == Op.CLOSE) {
-        if(line + 1 <= length && code.op(line + 1) == Op.JMP && code.offset(line + 1) > 0) continue;
-        level[line] = code.A(line);
-      } else if(closeJump && op == Op.JMP && code.A(line) != 0 && code.offset(line) <= 0) {
-        level[line] = code.A(line) - 1;
-      }
-    }
-    return level;
-  }
-
-  /**
-   * Joins the ordinary definitions of a captured register into one web per
-   * scope region. A closure observes the register by reference, so every
-   * write while the captured local is alive is the same variable -- but the
-   * bytecode says where that life ends: luac closes the register's upvalue
-   * (CLOSE / close-JMP, see {@link #findCloseLevels}) when the block declaring
-   * the local ends, and only reuses the register afterwards. Regions are the
-   * stretches between such closes; the defs of a region containing a capture
-   * are unioned, other regions keep their ordinary use-based webs (so the
-   * register's later, unrelated temporaries stay inlinable). For-loop
-   * bookkeeping writes stay separate LOOP chains: the loop machinery owns
-   * them, and folding them in would turn the variable into loop scratch.
-   */
-  private void unionCapturedRegions(int register, int[] closeLevel) {
-    int[] region = new int[length + 1];
-    int current = 0;
-    for(int line = 1; line <= length; line++) {
-      region[line] = current;
-      if(closeLevel[line] >= 0 && closeLevel[line] <= register) current++;
-    }
-    // Per region, the webs (as of the use-based joins) that reach a capture.
-    java.util.Set<Integer>[] captureWebs = newSetArray(current + 1);
-    for(int line = 1; line <= length; line++) {
-      int[] regs = useRegs[line];
-      for(int i = 0; i < regs.length; i++) {
-        if(regs[i] == register && (useFlags[line][i] & USE_CAPTURE) != 0) {
-          captureWebs[region[line]].add(find(register, webAtUse[line][i]));
+      for(int i = 0; i < useRegs[line].length; i++) {
+        if(useRegs[line][i] == register && (useFlags[line][i] & USE_CAPTURE) != 0) {
+          unionReachableDefs(register, line, webAtUse[line][i]);
         }
       }
     }
-    // The captured local exists from its first reaching definition onwards;
-    // earlier defs in the region are temporaries that died before it was
-    // declared (their values never reach the closure), so they stay apart.
-    int[] firstCapturedLine = new int[current + 1];
-    java.util.Arrays.fill(firstCapturedLine, Integer.MAX_VALUE);
-    for(int site = 1; site < defLines[register].length; site++) {
-      if((defSiteFlags[register][site] & DEF_LOOP) != 0) continue;
-      int line = defLines[register][site];
-      int r = region[line];
-      if(captureWebs[r].contains(find(register, site))) {
-        firstCapturedLine[r] = Math.min(firstCapturedLine[r], line);
+  }
+
+  private void unionReachableDefs(int register, int capture, int web) {
+    boolean[] seen = new boolean[length + 1];
+    java.util.ArrayDeque<Integer> queue = new java.util.ArrayDeque<Integer>();
+    queue.add(capture);
+    while(!queue.isEmpty()) {
+      int line = queue.poll();
+      int site = hasDef(register, line) ? defSiteAt(register, line) : -1;
+      if(site >= 0 && (defSiteFlags[register][site] & DEF_LOOP) == 0) {
+        // (At the capture itself, this is `local function f` calling itself.)
+        union(register, web, site);
       }
-    }
-    int[] firstSite = new int[current + 1];
-    java.util.Arrays.fill(firstSite, -1);
-    for(int site = 1; site < defLines[register].length; site++) {
-      if((defSiteFlags[register][site] & DEF_LOOP) != 0) continue;
-      int line = defLines[register][site];
-      int r = region[line];
-      if(captureWebs[r].isEmpty() || line < firstCapturedLine[r]) continue;
-      if(firstSite[r] < 0) {
-        firstSite[r] = site;
-      } else {
-        union(register, firstSite[r], site);
+      if(closes(line, register)) continue;
+      for(int next : cfg.successors(line)) {
+        if(seen[next]) continue;
+        seen[next] = true;
+        queue.add(next);
       }
     }
   }
 
-  @SuppressWarnings("unchecked")
-  private static java.util.Set<Integer>[] newSetArray(int size) {
-    java.util.Set<Integer>[] sets = new java.util.Set[size];
-    for(int i = 0; i < size; i++) {
-      sets[i] = new java.util.HashSet<Integer>();
-    }
-    return sets;
+  /** Whether the line closes the register's upvalue: a CLOSE, or a 5.2/5.3 JMP with A. */
+  private boolean closes(int line, int register) {
+    Op op = code.op(line);
+    if(op == Op.CLOSE) return code.A(line) <= register;
+    return closeJump && op == Op.JMP && code.A(line) != 0 && code.A(line) - 1 <= register;
   }
 
   /**
@@ -1063,11 +1327,19 @@ public class LifetimeAnalysis {
       chain.constructorEnd = findConstructorEnd(chain);
     }
     int reads = 0;
+    boolean tested = false;
     for(int i = 0; i < chain.uses.size(); i++) {
       if((chain.useFlagList.get(i) & USE_STORE) != 0 && chain.uses.get(i) <= chain.constructorEnd) continue;
+      if((chain.useFlagList.get(i) & USE_STORE) != 0 && operandStore[chain.uses.get(i)]) continue;
+      if(isOperandTest(chain.register, chain.uses.get(i))) {
+        tested = true;
+        continue;
+      }
       reads++;
     }
-    return reads;
+    // An operand that only decides about the others is still read by that,
+    // unless the others are assigned to the same variable, which is unused.
+    return reads == 0 && tested && getFirstRegion(chain) == null ? 1 : reads;
   }
 
   /**
@@ -1082,18 +1354,36 @@ public class LifetimeAnalysis {
    */
   private int findConstructorEnd(Chain chain) {
     if(chain.defs.size() != 1) return -1;
-    int def = chain.defs.get(0);
+    return findConstructorEnd(chain.register, chain.defs.get(0));
+  }
+
+  private int findConstructorEnd(int table, int def) {
     if(!isNewTable(def)) return def;
     int capacity = tableCapacity(def);
     int entries = 0;
     int last = def;
     for(int line = def + 1; line <= length; line++) {
       if(cfg.isPhantom(line)) continue;
-      if(code.isTableStore(line) && code.A(line) == chain.register) {
+      ValueRegion value = regionFrom[line];
+      if(value != null && value.register > table && value.end > line) {
+        line = value.end - 1;
+        continue;
+      }
+      // Other jumps are a statement's.
+      if(code.op(line) == Op.JMP || code.isConditional(line)) break;
+      // Nothing inside of a constructor can refer to the table.
+      boolean isRead = false;
+      for(int i = 0; i < useRegs[line].length; i++) {
+        isRead |= useRegs[line][i] == table && (useFlags[line][i] & USE_STORE) == 0;
+      }
+      if(isRead) break;
+      if(code.isTableStore(line) && code.A(line) == table) {
         entries += storeEntries(line);
         if(entries > capacity) break;
         last = line;
-      } else if(!code.writesOnlyAtOrAbove(line, chain.register + 1)) {
+      } else if(!code.writesOnlyAtOrAbove(line, table + 1)
+          // (An entry can be a table with a constructor of its own.)
+          && !(code.isTableStore(line) && code.A(line) > table)) {
         break;
       }
     }
@@ -1141,6 +1431,44 @@ public class LifetimeAnalysis {
 
   private boolean rootHasEntry(int register, int root) {
     return find(register, 0) == root && register >= paramCount;
+  }
+
+  /**
+   * After {@code local x} (or {@code local x = 0}), x is often assigned on
+   * every path before it is read. The initial value is then a chain of its own
+   * that nothing reads, while the assignments have no first one that comes
+   * before all the others. Joins the two, since that is where the variable was
+   * declared.
+   */
+  private void mergeUninitializedLocals(List<Chain> chains) {
+    for(int i = 0; i < chains.size(); i++) {
+      Chain chain = chains.get(i);
+      if(chain.kind != Chain.LOCAL || chain.entryFallback || chain.defs.size() < 2) continue;
+      int first = first(chain);
+      chain.begin = first;
+      boolean dominates = firstDefDominates(chain);
+      chain.begin = 0;
+      if(dominates) continue;
+      // It has to be the register's last activity before the chain.
+      Chain previous = null;
+      for(Chain other : chains) {
+        if(other == chain || other.register != chain.register || first(other) >= first) continue;
+        if(previous == null || last(other) > last(previous)) previous = other;
+      }
+      if(previous == null || !previous.uses.isEmpty() || previous.defs.size() != 1) continue;
+      int nil = previous.defs.get(0);
+      chain.defs.add(nil);
+      chain.begin = nil;
+      dominates = firstDefDominates(chain);
+      chain.begin = 0;
+      if(!dominates) {
+        chain.defs.remove(chain.defs.size() - 1);
+        continue;
+      }
+      int index = chains.indexOf(previous);
+      chains.remove(index);
+      if(index < i) i--;
+    }
   }
 
   /**
@@ -1220,12 +1548,33 @@ public class LifetimeAnalysis {
         }
       }
       chain.end = Math.min(Math.max(last(chain), chain.begin), outerScopeEnd);
+      ValueRegion region = chain.begin > 0 ? getFirstRegion(chain) : null;
+      if(region != null) chain.begin = region.begin;
       // The first def must dominate every other member for the declaration to
       // be in scope at each of them; otherwise declare at function top.
       if(chain.begin > 0 && !firstDefDominates(chain)) {
         chain.begin = 0;
       }
+      if(region != null && chain.begin > 0) {
+        // The variable only exists once the whole expression is evaluated.
+        chain.begin = region.end - 1;
+        chain.end = Math.max(chain.end, chain.begin);
+      }
       if(chain.begin == 0) {
+        ValueRegion firstRegion = getFirstRegion(chain);
+        int first = first(chain);
+        if(firstRegion != null) {
+          chain.activeBegin = firstRegion.end - 1;
+        } else if(chain.defs.contains(first)) {
+          chain.activeBegin = first;
+        } else {
+          chain.activeBegin = Math.max(0, first - 1);
+        }
+        int next = Integer.MAX_VALUE;
+        for(Chain other : byRegister.get(chain.register)) {
+          if(other != chain && first(other) > last(chain)) next = Math.min(next, first(other));
+        }
+        chain.activeEnd = Math.max(chain.activeBegin, statementEnd(last(chain), next));
         chain.end = outerScopeEnd;
         chain.activityLimit = outerScopeEnd;
         continue;
@@ -1296,6 +1645,8 @@ public class LifetimeAnalysis {
     int begin = chain.begin;
     BasicBlock beginBlock = cfg.blockAt(begin);
     for(int line : chain.defs) {
+      // One half of a comparison's boolean pair can be unreachable.
+      if(!cfg.isReachable(cfg.blockAt(line))) continue;
       if(!dominatesLine(beginBlock, begin, line)) return false;
     }
     for(int line : chain.uses) {

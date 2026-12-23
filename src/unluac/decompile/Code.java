@@ -288,6 +288,29 @@ public class Code {
     }
   }
   
+  /** Whether the instruction is a comparison or test (always followed by a JMP). */
+  public boolean isConditional(int line) {
+    Op op = op(line);
+    if(op == null) return false;
+    switch(op) {
+      case EQ:
+      case LT:
+      case LE:
+      case TEST:
+      case TESTSET:
+      case TEST50:
+      case EQK:
+      case EQI:
+      case LTI:
+      case LEI:
+      case GTI:
+      case GEI:
+        return true;
+      default:
+        return false;
+    }
+  }
+
   /** Whether the instruction stores into the table held in register A. */
   public boolean isTableStore(int line) {
     Op op = op(line);

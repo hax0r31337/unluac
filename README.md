@@ -19,6 +19,15 @@
   only run from that version on; files named `*_run.lua` are also executed
   (`lua5.1`, `lua5.3`, `lua5.4`) before and after decompilation, and must print
   the same. Known failures are tracked in `test/expected-fail.txt`.
+- **Control flow from the jumps themselves**: `unluac.decompile.Structurer`
+  parses a function's jumps into nested loops, `if`s and `break`s, and picks
+  the reading that explains all of them with the least left over. From 5.2 on
+  that includes `goto continue`. A function that can't be expressed gets a
+  `-- unluac: ... NOT equivalent ...` comment instead of silently wrong code;
+  what remains are mostly `goto`s to a label outside of any loop.
+- **Modified 5.4**: `unluac.decompile.Dialect` detects chunks whose generic
+  `for` has five hidden registers and whose metamethod events are numbered one
+  higher, and reads them accordingly.
 - **Readable pipeline (always on, no flags)**: two composed transforms run on
   every decompilation. First, *dead-variable expansion* (stripped functions
   only) names every intermediate step as a local instead of inlining it into

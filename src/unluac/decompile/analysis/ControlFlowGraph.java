@@ -247,6 +247,12 @@ public class ControlFlowGraph {
     return dominators[b.index].get(a.index);
   }
 
+  /** Whether control can reach the block from the function's entry. */
+  public boolean isReachable(BasicBlock block) {
+    // An unreachable block has an empty dominator set.
+    return dominates(block, block);
+  }
+
   private void computeDominators() {
     int count = blocks.size();
     boolean[] reachable = new boolean[count];

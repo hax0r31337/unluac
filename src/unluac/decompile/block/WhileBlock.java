@@ -15,15 +15,13 @@ import unluac.parse.LFunction;
 public class WhileBlock extends Block {
 
   private final Branch branch;
-  private final int loopback;
   private final Registers r;
   private final List<Statement> statements;
   private Expression condition;
-  
-  public WhileBlock(LFunction function, Branch branch, int loopback, Registers r) {
+
+  public WhileBlock(LFunction function, Branch branch, Registers r) {
     super(function, branch.begin, branch.end);
     this.branch = branch;
-    this.loopback = loopback;
     this.r = r;
     statements = new ArrayList<Statement>(branch.end - branch.begin + 1);
   }
@@ -32,7 +30,6 @@ public class WhileBlock extends Block {
   public WhileBlock(AlwaysLoop loop, Expression condition, List<Statement> statements) {
     super(loop.function, loop.begin, loop.end);
     this.branch = null;
-    this.loopback = loop.getLoopback();
     this.r = null;
     this.statements = new ArrayList<Statement>(statements);
     this.condition = condition;
@@ -41,11 +38,6 @@ public class WhileBlock extends Block {
   @Override
   public int scopeEnd() {
     return end - 2;
-  }
-  
-  @Override
-  public boolean breakable() {
-    return true;
   }
   
   @Override
@@ -61,16 +53,6 @@ public class WhileBlock extends Block {
   @Override
   public List<Statement> getStatements() {
     return statements;
-  }
-
-  @Override
-  public boolean isUnprotected() {
-    return true;
-  }
-  
-  @Override
-  public int getLoopback() {
-    return loopback;
   }
 
   @Override

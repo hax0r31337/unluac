@@ -15,34 +15,17 @@ import unluac.parse.LFunction;
 public class IfThenElseBlock extends Block {
 
   private final Branch branch;
-  private final int loopback;
   private final Registers r;
   private final List<Statement> statements;
   private final boolean emptyElse;
   private Expression condition;
-  public ElseEndBlock partner;
-  
-  public IfThenElseBlock(LFunction function, Branch branch, int loopback, boolean emptyElse, Registers r) {
+
+  public IfThenElseBlock(LFunction function, Branch branch, boolean emptyElse, Registers r) {
     super(function, branch.begin, branch.end);
     this.branch = branch;
-    this.loopback = loopback;
     this.emptyElse = emptyElse;
     this.r = r;
     statements = new ArrayList<Statement>(branch.end - branch.begin + 1);
-  }
-  
-  @Override
-  public int compareTo(Block block) {
-    if(block == partner) {
-      return -1;
-    } else {
-      return super.compareTo(block);
-    }
-  }  
-  
-  @Override
-  public boolean breakable() {
-    return false;
   }
   
   @Override
@@ -66,31 +49,12 @@ public class IfThenElseBlock extends Block {
   }
   
   @Override
-  public boolean isUnprotected() {
-    return true;
-  }
-  
-  @Override
-  public int getLoopback() {
-    return loopback;
-  }
-
-  @Override
   public void resolve() {
     condition = branch.asExpression(r);
   }
 
   public Expression getCondition() {
     return condition;
-  }
-
-  /**
-   * Whether the "then" is empty: the jump over the else block is then the
-   * only thing in it, and is falsely detected as a break.
-   */
-  public boolean isThenEmpty() {
-    return statements.isEmpty()
-      || statements.size() == 1 && statements.get(0) instanceof Break && ((Break) statements.get(0)).target == loopback;
   }
 
   // ==== Optimizer fold hooks ====
@@ -133,9 +97,7 @@ public class IfThenElseBlock extends Block {
     out.print(" then");
     out.println();
     out.indent();
-    if(!isThenEmpty()) {
-      Statement.printSequence(d, out, statements);
-    }
+    Statement.printSequence(d, out, statements);
     out.dedent();
     if(emptyElse) {
       out.println("else");

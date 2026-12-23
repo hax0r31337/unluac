@@ -45,23 +45,8 @@ public class ForBlock extends Block {
   }
 
   @Override
-  public boolean breakable() {
-    return true;
-  }
-
-  @Override
   public boolean isContainer() {
     return true;
-  }
-
-  @Override
-  public boolean isUnprotected() {
-    return false;
-  }
-
-  @Override
-  public int getLoopback() {
-    throw new IllegalStateException();
   }
 
   @Override

@@ -27,11 +27,6 @@ public class RepeatBlock extends Block {
   }
   
   @Override
-  public boolean breakable() {
-    return true;
-  }
-  
-  @Override
   public boolean isContainer() {
     return true;
   }
@@ -44,16 +39,6 @@ public class RepeatBlock extends Block {
   @Override
   public List<Statement> getStatements() {
     return statements;
-  }
-
-  @Override
-  public boolean isUnprotected() {
-    return false;
-  }
-  
-  @Override
-  public int getLoopback() {
-    throw new IllegalStateException();
   }
 
   @Override

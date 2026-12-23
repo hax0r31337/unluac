@@ -22,21 +22,6 @@ public class BooleanIndicator extends Block {
   }
   
   @Override
-  public boolean isUnprotected() {
-    return false;
-  }
-
-  @Override
-  public boolean breakable() {
-    return false;
-  }
-  
-  @Override
-  public int getLoopback() {
-    throw new IllegalStateException();
-  }
-
-  @Override
   public void print(Decompiler d, Output out) {
     out.print("-- unhandled boolean indicator");
   }

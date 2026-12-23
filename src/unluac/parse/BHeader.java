@@ -5,6 +5,7 @@ import java.nio.ByteBuffer;
 import unluac.Configuration;
 import unluac.Version;
 import unluac.decompile.CodeExtract;
+import unluac.decompile.Dialect;
 
 
 public class BHeader {
@@ -32,6 +33,7 @@ public class BHeader {
   public final CodeExtract extractor;
   
   public final LFunction main;
+  public final Dialect dialect;
   
   public BHeader(ByteBuffer buffer, Configuration config) {
     this.config = config;
@@ -89,6 +91,7 @@ public class BHeader {
       // TODO: check this value
     }
     main = function.parse(buffer, this);
+    dialect = new Dialect(version, main);
     if(upvalues >= 0) {
       if(main.numUpvalues != upvalues) {
         throw new IllegalStateException("The main chunk has the wrong number of upvalues: " + main.numUpvalues + " (" + upvalues + " expected)");

@@ -49,25 +49,10 @@ public class IfThenEndBlock extends Block {
   }
 
   @Override
-  public boolean breakable() {
-    return false;
-  }
-  
-  @Override
   public boolean isContainer() {
     return true;
   }
   
-  @Override
-  public boolean isUnprotected() {
-    return false;
-  }
-  
-  @Override
-  public int getLoopback() {
-    throw new IllegalStateException();
-  }
-
   @Override
   public void resolve() {
     condition = branch.asExpression(r);
@@ -156,6 +141,10 @@ public class IfThenEndBlock extends Block {
       }
     } else if(statements.size() == 0 && stack != null) {
       int test = branch.getRegister();
+      if(test < 0 && !stack.isEmpty() && stack.peek().end == branch.end) {
+        // The last operand before the end is in the value's register.
+        test = stack.peek().getRegister();
+      }
       if(test < 0) {
         for(int reg = 0; reg < r.registers; reg++) {
           if(r.getUpdated(reg, branch.end - 1) >= branch.begin) {

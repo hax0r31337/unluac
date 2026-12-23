@@ -15,6 +15,11 @@ public class Stack<T> {
     return data.isEmpty();
   }
   
+  /** The item at {@code index}, counted from the bottom. */
+  public T get(int index) {
+    return data.get(index);
+  }
+
   public T peek() {
     return data.get(data.size() - 1);
   }
